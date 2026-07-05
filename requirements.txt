@@ -1,0 +1,20 @@
+# ── Core framework ────────────────────────────────────────────────────────────
+fastapi==0.139.0
+uvicorn[standard]==0.34.3
+
+# ── Database ─────────────────────────────────────────────────────────────────
+supabase==2.31.0
+
+# ── Google Gemini (nuevo SDK — google-generativeai fue deprecado Nov 2025) ────
+google-genai==2.10.0
+
+# ── Configuración y validación ────────────────────────────────────────────────
+# NOTA: google-genai 2.10.0 requiere pydantic>=2.12.5
+python-dotenv==1.1.0
+pydantic>=2.12.5
+pydantic-settings>=2.9.1
+
+# ── HTTP / Static files ───────────────────────────────────────────────────────
+httpx==0.28.1
+python-multipart==0.0.20
+aiofiles==24.1.0

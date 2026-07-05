@@ -1,0 +1,36 @@
+# ── Entornos Python ───────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# ── Credenciales (NUNCA subir) ────────────────────────────────────────────────
+.env
+.env.local
+.env.production
+
+# ── IDE y herramientas ────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# ── Docker / Build ────────────────────────────────────────────────────────────
+Dockerfile
+.dockerignore
+
+# ── Archivos temporales ───────────────────────────────────────────────────────
+*.tmp
+*.log
+*.pid
+
+# ── Git ───────────────────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── Docs (no necesarios en la imagen) ────────────────────────────────────────
+README.md
+*.md
+supabase_schema.sql
