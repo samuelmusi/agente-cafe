@@ -1,7 +1,7 @@
 """
 agent/classifier.py
 Clasifica la intención del mensaje del usuario usando palabras clave.
-Sirve como pre-filtro rápido antes de llamar a Gemini, reduciendo
+Sirve como pre-filtro rápido antes de llamar al modelo, reduciendo
 latencia y uso de tokens en casos sencillos.
 
 Intenciones reconocidas:

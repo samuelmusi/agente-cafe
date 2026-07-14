@@ -1,47 +1,65 @@
-import os
+"""
+database/test_writes.py
+Smoke test rápido para verificar operaciones de escritura contra Supabase.
+Ejecutar solo en entorno de desarrollo:
+    python -m database.test_writes
+"""
+
+from __future__ import annotations
+
+import logging
 import sys
+from pathlib import Path
+
 from dotenv import load_dotenv
 
-# Load .env file
-load_dotenv("c:/Users/Usuario/OneDrive/Escritorio/agente-cafe/.env")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT_DIR / ".env")
+sys.path.insert(0, str(ROOT_DIR))
 
-# Add project root to sys.path to import modules
-sys.path.append("c:/Users/Usuario/OneDrive/Escritorio/agente-cafe")
+from database import queries  # noqa: E402
+from database.models import ClienteCreate  # noqa: E402
+from database.supabase_client import get_client, init_supabase  # noqa: E402
 
-from database.supabase_client import init_supabase, get_client
-from database import queries
-from database.models import ClienteCreate
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(message)s",
+)
+logger = logging.getLogger(__name__)
 
-def run_tests():
+
+def run_tests() -> None:
+    logger.info("=== AgenteCafe — Smoke test de escrituras ===")
     init_supabase()
     db = get_client()
-    
-    print("--- Running Writes Test (ASCII) ---")
-    
-    # 1. Try to create a test client
-    print("Testing client creation...")
+
+    # 1. Crear cliente de prueba
+    logger.info("Creando cliente de prueba...")
     try:
         payload = ClienteCreate(
             nombre="Cliente Test S.A.",
             telefono="0987654321",
             email="test@client.com",
             direccion="Calle de Prueba 123",
-            precio_habitual_kg=12.50
+            precio_habitual_kg=12.50,
         )
         cliente = queries.crear_cliente(payload)
-        print(f"SUCCESS: Created client ID: {cliente['id']}")
-    except Exception as e:
-        print(f"FAILED: to create client: {e}")
-        
-    # 2. Try to list products (cafe_tostado)
-    print("Testing listing products (cafe_tostado)...")
+        logger.info("✓ Cliente creado: %s", cliente["id"])
+    except Exception as exc:
+        logger.error("✗ Error creando cliente: %s", exc)
+
+    # 2. Listar productos (cafe_tostado)
+    logger.info("Listando productos (cafe_tostado)...")
     try:
         productos = queries.listar_productos()
-        print(f"SUCCESS: Retrieved {len(productos)} products.")
+        logger.info("✓ %d productos en inventario", len(productos))
         for p in productos:
-            print(f"  - {p['nombre']}: stock {p['stock']} kg")
-    except Exception as e:
-        print(f"FAILED: to list products: {e}")
+            logger.info("  • %s — %.2f kg", p["nombre"], float(p["stock"]))
+    except Exception as exc:
+        logger.error("✗ Error listando productos: %s", exc)
+
+    logger.info("=== Smoke test completado ===")
+
 
 if __name__ == "__main__":
     run_tests()

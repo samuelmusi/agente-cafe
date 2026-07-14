@@ -1,9 +1,13 @@
 """
 config/settings.py
-Configuración centralizada. Solo Supabase + Gemini + App.
-Sin WPPConnect — la interfaz es web (FastAPI + HTML/JS).
+Configuración centralizada. Supabase + Groq + App.
 """
 
+from __future__ import annotations
+
+from typing import List
+
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,17 +15,25 @@ class Settings(BaseSettings):
     """Variables de entorno requeridas por la aplicación."""
 
     # ── Supabase ─────────────────────────────────────────
-    supabase_url: str
-    supabase_key: str
-    supabase_service_key: str = ""
+    supabase_url: str = Field(..., min_length=10)
+    supabase_key: str = Field(..., min_length=10)
+    supabase_service_key: str = Field(default="")
 
-    # ── Gemini ───────────────────────────────────────────
-    gemini_api_key: str
+    # ── Groq ─────────────────────────────────────────────────
+    groq_api_key: str = Field(default="")
+    groq_model: str = "llama-3.1-8b-instant"
 
     # ── App ──────────────────────────────────────────────
     app_name: str = "AgenteCafe"
     debug: bool = False
-    secret_key: str = "cafebot-secret-key-cambiar-en-produccion-2026"
+
+    # En producción, SECRET_KEY debe ser obligatorio y robusto.
+    # Por compatibilidad hacia atrás, permitimos default solo en DEBUG.
+    secret_key: str = Field(default="")
+
+    # Lista de orígenes permitidos para CORS (separados por coma en env).
+    # En producción, define CORS_ORIGINS="https://tu-dominio.com,https://otro.com".
+    cors_origins: List[str] = Field(default_factory=list)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -30,6 +42,20 @@ class Settings(BaseSettings):
         extra="allow",
     )
 
+    @field_validator("secret_key")
+    @classmethod
+    def _validar_secret_key(cls, v: str, info) -> str:
+        # Si no estamos en debug y la key está vacía o es el valor legacy, error.
+        debug = info.data.get("debug", False)
+        legacy = "cafebot-secret-key-cambiar" in v
+        if not debug and (not v or legacy or len(v) < 16):
+            raise ValueError(
+                "SECRET_KEY es obligatorio en producción. "
+                "Define una clave de al menos 16 caracteres en .env o variable de entorno."
+            )
+        if not v:
+            return "dev-only-not-for-production"
+        return v
 
-# Instancia única compartida en toda la app (patrón Singleton via módulo)
+
 settings = Settings()

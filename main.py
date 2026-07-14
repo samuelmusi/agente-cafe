@@ -46,8 +46,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Inicializa recursos al arrancar y los libera al apagar."""
     logger.info("🚀 Iniciando %s v2.0 (Web App)...", settings.app_name)
-    init_supabase()
-    logger.info("✅ Conexión a Supabase establecida.")
+    try:
+        init_supabase()
+        logger.info("✅ Conexión a Supabase establecida.")
+    except Exception as exc:
+        logger.error("❌ No se pudo conectar a Supabase: %s", exc, exc_info=True)
+        raise
     logger.info("🌐 Interfaz web disponible en http://0.0.0.0:8000")
     yield
     logger.info("🛑 Apagando %s.", settings.app_name)
@@ -71,9 +75,14 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 # Middlewares
 # ---------------------------------------------------------------------------
+# En producción, se recomienda definir CORS_ORIGINS explícitamente.
+# Si está vacío, se permite cualquier origen (modo desarrollo).
+_cors_origins = settings.cors_origins or ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

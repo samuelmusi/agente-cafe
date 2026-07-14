@@ -1,7 +1,7 @@
 # ☕ AgenteCafe — Web App IA
 
 **Asistente administrativo inteligente** para tostadora de café.  
-Backend **Python + FastAPI** con interfaz web integrada, usando **Google Gemini 2.5 Flash** como cerebro y **Supabase** como base de datos. Deploy listo para **Railway**.
+Backend **Python + FastAPI** con interfaz web integrada, usando **Groq Llama 3.1 / 70B** como cerebro y **Supabase** como base de datos. Deploy listo para **Railway**.
 
 ---
 
@@ -17,9 +17,9 @@ agente-cafe/
 ├── main.py                     # Punto de entrada FastAPI v2.0
 ├── config/
 │   ├── settings.py             # Variables de entorno (sin WPPConnect)
-│   └── system_prompt.py        # Prompt del agente Gemini
+│   └── system_prompt.py        # Prompt del agente IA
 ├── agent/
-│   ├── llm.py                  # Gemini 2.5 Flash (SDK google-genai)
+│   ├── llm.py                  # Groq Llama chat (SDK groq)
 │   ├── classifier.py           # Clasificador de intenciones por keywords
 │   └── parser.py               # Extracción de entidades (regex)
 ├── actions/                    # Routers CRUD de la API REST
@@ -57,7 +57,7 @@ python -m venv .venv
 pip install -r requirements.txt
 
 # 3. Configurar credenciales
-# Edita .env con SUPABASE_URL, SUPABASE_KEY, GEMINI_API_KEY
+# Edita .env con SUPABASE_URL, SUPABASE_KEY, GROQ_API_KEY
 
 # 4. Ejecutar servidor
 python main.py
@@ -76,7 +76,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 |----------|-------------|
 | `SUPABASE_URL` | URL de tu proyecto Supabase |
 | `SUPABASE_KEY` | Anon key de Supabase |
-| `GEMINI_API_KEY` | API Key de Google AI Studio |
+| `GROQ_API_KEY` | API Key de Groq Console |
+| `GROQ_MODEL` | Modelo Groq a usar (default: llama-3.1-8b-instant) |
 | `APP_NAME` | Nombre de la app (default: AgenteCafe) |
 | `DEBUG` | `true` para desarrollo, `false` en producción |
 | `SECRET_KEY` | Clave secreta de la app |
@@ -114,7 +115,7 @@ Navegador → POST /api/chat
     │
     ├─ Construir contexto real desde Supabase (stock, clientes, reportes...)
     │
-    ├─ Generar respuesta con Gemini 2.5 Flash + contexto BD
+    ├─ Generar respuesta con Groq + contexto BD
     │
     └─ Devolver JSON → Frontend muestra respuesta
 ```

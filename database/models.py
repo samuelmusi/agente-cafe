@@ -5,14 +5,31 @@ Se usan tanto para validar entradas de la API como para tipar
 las respuestas de Supabase.
 
 Tablas reales en Supabase:
-  - clientes           (id, nombre, telefono, email, direccion, ruc_cedula, precio_habitual_kg, notas, creado_at)
-  - cafe_tostado       (id, lote_id, categoria_id, cantidad_kg, cantidad_disponible_kg, tipo_tostado_id, tamano_grano_id, costo_kg)
-  - ventas             (id, codigo_venta, cliente_id, subtotal, descuento, impuesto, total, estado, monto_pagado, monto_pendiente, metodo_pago, notas, fecha_venta)
-  - ventas_detalle     (id, venta_id, cafe_tostado_id, cantidad_kg, precio_kg, subtotal_linea, tipo_tostado_id, tamano_grano_id, presentacion_id, notas)
-  - compras            (id, codigo_compra, proveedor_id, total, estado, monto_pagado, monto_pendiente, metodo_pago, notas, fecha_compra)
-  - compras_detalle    (id, compra_id, cafe_verde_id, cantidad_kg, precio_kg, subtotal_linea, notas)
-  - gastos             (id, categoria_id, descripcion, monto, fecha_gasto, es_recurrente, frecuencia, comprobante, notas)
-  - periodos_contables (id, mes, anio, estado, total_ventas, total_compras, total_gastos, ganancia_neta)
+  - clientes           (id, nombre, telefono, email, direccion, ruc_cedula,
+                        tipo_tostado_preferido_id, tamano_grano_preferido_id,
+                        presentacion_preferida_id, acidez_preferida,
+                        cuerpo_preferido, notas_sabor, precio_habitual_kg,
+                        credito_autorizado, limite_credito, notas, activo)
+  - cafe_tostado       (id, lote_id, categoria_id, cantidad_kg,
+                        cantidad_disponible_kg, tipo_tostado_id,
+                        tamano_grano_id, costo_kg)
+  - ventas             (id, codigo_venta, cliente_id, subtotal, descuento,
+                        impuesto, total, estado, monto_pagado, monto_pendiente,
+                        metodo_pago, notas, fecha_venta)
+  - ventas_detalle     (id, venta_id, cafe_tostado_id, cantidad_kg, precio_kg,
+                        subtotal_linea, tipo_tostado_id, tamano_grano_id,
+                        presentacion_id, notas)
+  - compras            (id, codigo_compra, proveedor_id, total, estado,
+                        monto_pagado, monto_pendiente, metodo_pago, notas,
+                        fecha_compra)
+  - compras_detalle    (id, compra_id, cafe_verde_id, cantidad_kg, precio_kg,
+                        subtotal_linea, notas)
+  - gastos             (id, categoria_id, descripcion, monto, fecha_gasto,
+                        es_recurrente, frecuencia, comprobante, notas)
+  - periodos_contables (id, mes, anio, estado, total_ventas, total_compras,
+                        total_gastos, ganancia_neta)
+  - pagos              (id, tipo, venta_id, compra_id, gasto_id, monto,
+                        fecha_pago, metodo_pago, notas)
 """
 
 from __future__ import annotations
@@ -34,7 +51,7 @@ def nueva_id() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Clientes
+# Clientes — mapeado COMPLETO a la tabla `clientes` de Supabase
 # ---------------------------------------------------------------------------
 
 class ClienteBase(BaseModel):
@@ -43,12 +60,50 @@ class ClienteBase(BaseModel):
     email: Optional[str] = Field(None, max_length=120)
     direccion: Optional[str] = Field(None, max_length=250)
     ruc_cedula: Optional[str] = Field(None, max_length=30)
+
+    # Preferencias de café (Foreign Keys → UUIDs de las tablas catálogo)
+    tipo_tostado_preferido_id: Optional[str] = None
+    tamano_grano_preferido_id: Optional[str] = None
+    presentacion_preferida_id: Optional[str] = None
+
+    # Perfil sensorial
+    acidez_preferida: Optional[str] = Field(None, max_length=50)   # Alta/Media/Baja
+    cuerpo_preferido: Optional[str] = Field(None, max_length=50)   # Ligero/Medio/Intenso/Marcado
+    notas_sabor: Optional[str] = None                              # Frutal, Chocolate, etc.
+
+    # Condiciones comerciales
     precio_habitual_kg: Optional[float] = Field(None, ge=0)
+    credito_autorizado: bool = False
+    limite_credito: Optional[float] = Field(None, ge=0)
+
+    # General
     notas: Optional[str] = None
+    activo: bool = True
 
 
 class ClienteCreate(ClienteBase):
+    """Payload de creación de cliente (todos los campos opcionales salvo nombre)."""
     pass
+
+
+class ClienteUpdate(BaseModel):
+    """Payload de actualización parcial de cliente."""
+    nombre: Optional[str] = Field(None, min_length=2, max_length=120)
+    telefono: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=120)
+    direccion: Optional[str] = Field(None, max_length=250)
+    ruc_cedula: Optional[str] = Field(None, max_length=30)
+    tipo_tostado_preferido_id: Optional[str] = None
+    tamano_grano_preferido_id: Optional[str] = None
+    presentacion_preferida_id: Optional[str] = None
+    acidez_preferida: Optional[str] = None
+    cuerpo_preferido: Optional[str] = None
+    notas_sabor: Optional[str] = None
+    precio_habitual_kg: Optional[float] = Field(None, ge=0)
+    credito_autorizado: Optional[bool] = None
+    limite_credito: Optional[float] = Field(None, ge=0)
+    notas: Optional[str] = None
+    activo: Optional[bool] = None
 
 
 class Cliente(ClienteBase):
@@ -69,7 +124,7 @@ class ProductoBase(BaseModel):
     precio_costo: float = Field(default=0.0, ge=0)
     stock: float = Field(default=0.0, ge=0)
     unidad: str = Field(default="kg", max_length=20)
-    
+
     # Atributos de café específicos
     tipo_tostado: Optional[str] = None
     tamano_grano: Optional[str] = None
@@ -143,7 +198,7 @@ class Venta(BaseModel):
     notas: Optional[str] = None
     created_at: Optional[datetime] = None
     detalles: list[DetalleVenta] = []
-    
+
     model_config = {"from_attributes": True}
 
 
@@ -187,7 +242,7 @@ class Compra(BaseModel):
     notas: Optional[str] = None
     created_at: Optional[datetime] = None
     detalles: list[DetalleCompra] = []
-    
+
     model_config = {"from_attributes": True}
 
 
@@ -208,6 +263,34 @@ class GastoCreate(BaseModel):
 
 class Gasto(GastoCreate):
     id: str
+    created_at: Optional[datetime] = None
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Pagos (tabla `pagos` — cobros de clientes y pagos a proveedores/gastos)
+# ---------------------------------------------------------------------------
+
+class PagoCreate(BaseModel):
+    tipo: str = Field(..., description="'entrada' (cobro) o 'salida' (pago)")
+    venta_id: Optional[str] = None
+    compra_id: Optional[str] = None
+    gasto_id: Optional[str] = None
+    monto: float = Field(..., gt=0)
+    metodo_pago: Optional[str] = "efectivo"
+    notas: Optional[str] = None
+
+    @field_validator("tipo")
+    @classmethod
+    def tipo_valido(cls, v: str) -> str:
+        if v not in ("entrada", "salida"):
+            raise ValueError("tipo debe ser 'entrada' o 'salida'")
+        return v
+
+
+class Pago(PagoCreate):
+    id: str
+    fecha_pago: Optional[datetime] = None
     created_at: Optional[datetime] = None
     model_config = {"from_attributes": True}
 
@@ -237,7 +320,7 @@ class CierreMes(CierreMesCreate):
     ganancia_neta: float
     fecha_cierre: Optional[datetime] = None
     created_at: Optional[datetime] = None
-    
+
     model_config = {"from_attributes": True}
 
 

@@ -128,7 +128,7 @@ function setStatus(online) {
     online ? 'bg-emerald-400 animate-pulse-slow' : 'bg-red-400'
   }`;
   el.statusText.textContent = online
-    ? 'Conectado • Gemini 2.5 Flash'
+    ? 'Conectado • Groq Llama 3.1'
     : 'Sin conexión — reintentando...';
 }
 

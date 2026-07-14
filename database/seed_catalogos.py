@@ -1,117 +1,124 @@
+"""
+database/seed_catalogos.py
+Script idempotente para sembrar catálogos iniciales en Supabase.
+Ejecutar una sola vez al inicializar el proyecto:
+    python -m database.seed_catalogos
+"""
+
+from __future__ import annotations
+
+import logging
 import os
 import sys
+from pathlib import Path
+
 from dotenv import load_dotenv
 
-# Load .env file
-load_dotenv("c:/Users/Usuario/OneDrive/Escritorio/agente-cafe/.env")
+# Cargar .env desde la raíz del proyecto (independiente del CWD)
+ROOT_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT_DIR / ".env")
 
-# Add project root to sys.path to import modules
-sys.path.append("c:/Users/Usuario/OneDrive/Escritorio/agente-cafe")
+# Asegurar que podemos importar módulos del proyecto
+sys.path.insert(0, str(ROOT_DIR))
 
-from supabase import create_client
+from supabase import Client, create_client  # noqa: E402
 
-def seed():
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+def _get_db() -> Client:
     supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY")
+    supabase_key = (
+        os.environ.get("SUPABASE_SERVICE_KEY")
+        or os.environ.get("SUPABASE_KEY")
+    )
     if not supabase_url or not supabase_key:
-        print("Missing Supabase credentials in .env")
-        return
-        
-    db = create_client(supabase_url, supabase_key)
-    
-    # 1. seed tipos_tostado
-    print("Seeding 'tipos_tostado'...")
-    tostados = ["Ligero", "Medio", "Oscuro"]
-    for t in tostados:
-        try:
-            db.table("tipos_tostado").upsert({"nombre": t, "descripcion": f"Tostado tipo {t}"}, on_conflict="nombre").execute()
-            print(f"  Upserted tostado: {t}")
-        except Exception as e:
-            print(f"  Error seeding tostado {t}: {e}")
+        raise RuntimeError(
+            "Faltan credenciales de Supabase. Define SUPABASE_URL y "
+            "SUPABASE_SERVICE_KEY (o SUPABASE_KEY) en .env"
+        )
+    return create_client(supabase_url, supabase_key)
 
-    # 2. seed tamanos_grano
-    print("Seeding 'tamanos_grano'...")
-    granos = ["Grande", "Mediano", "Pequeño"]
-    for g in granos:
-        try:
-            db.table("tamanos_grano").upsert({"nombre": g, "descripcion": f"Grano {g}"}, on_conflict="nombre").execute()
-            print(f"  Upserted grano: {g}")
-        except Exception as e:
-            print(f"  Error seeding grano {g}: {e}")
 
-    # 3. seed tipos_presentacion
-    print("Seeding 'tipos_presentacion'...")
-    presentaciones = ["Grano", "Molido", "Ambos"]
-    for p in presentaciones:
-        try:
-            db.table("tipos_presentacion").upsert({"nombre": p, "descripcion": f"Presentación en {p}"}, on_conflict="nombre").execute()
-            print(f"  Upserted presentacion: {p}")
-        except Exception as e:
-            print(f"  Error seeding presentacion {p}: {e}")
+def _upsert_nombre(db: Client, tabla: str, nombre: str, descripcion: str) -> None:
+    """Inserta o actualiza un registro por nombre (idempotente)."""
+    try:
+        db.table(tabla).upsert(
+            {"nombre": nombre, "descripcion": descripcion},
+            on_conflict="nombre",
+        ).execute()
+        logger.info("  ✓ %s → %s", tabla, nombre)
+    except Exception as exc:  # pragma: no cover
+        logger.error("  ✗ Error en %s/%s: %s", tabla, nombre, exc)
 
-    # 4. seed categorias_tostado
-    print("Seeding 'categorias_tostado'...")
-    cat_tostados = ["Sin Seleccionar", "PT", "Descarte"]
-    for ct in cat_tostados:
-        try:
-            db.table("categorias_tostado").upsert({"nombre": ct, "descripcion": f"Categoría tostado: {ct}"}, on_conflict="nombre").execute()
-            print(f"  Upserted categoria tostado: {ct}")
-        except Exception as e:
-            print(f"  Error seeding categoria tostado {ct}: {e}")
 
-    # 5. seed tipos_gasto
-    print("Seeding 'tipos_gasto'...")
-    gastos = ["Fijo", "Variable"]
-    tipos_gasto_ids = {}
-    for tg in gastos:
-        try:
-            resp = db.table("tipos_gasto").upsert({"nombre": tg, "descripcion": f"Gasto {tg}"}, on_conflict="nombre").execute()
-            print(f"  Upserted tipo gasto: {tg}")
-            if resp.data:
-                tipos_gasto_ids[tg] = resp.data[0]["id"]
-        except Exception as e:
-            print(f"  Error seeding tipo gasto {tg}: {e}")
-            
-    # If ids are not returned because of upsert behavior, fetch them
-    if not tipos_gasto_ids:
-        try:
-            resp = db.table("tipos_gasto").select("id, nombre").execute()
-            for row in resp.data:
-                tipos_gasto_ids[row["nombre"]] = row["id"]
-        except Exception as e:
-            print(f"  Error fetching tipo gasto IDs: {e}")
+def seed_catalogos() -> None:
+    db = _get_db()
 
-    # 6. seed categorias_gasto
-    print("Seeding 'categorias_gasto'...")
-    cat_gastos = [
+    logger.info("Sembrando catálogos base en Supabase...")
+
+    # 1. Tipos de tostado
+    for nombre in ("Ligero", "Medio", "Oscuro"):
+        _upsert_nombre(db, "tipos_tostado", nombre, f"Tueste tipo {nombre}")
+
+    # 2. Tamaños de grano
+    for nombre in ("Grande", "Mediano", "Pequeño"):
+        _upsert_nombre(db, "tamanos_grano", nombre, f"Grano {nombre}")
+
+    # 3. Tipos de presentación
+    for nombre in ("Grano", "Molido", "Ambos"):
+        _upsert_nombre(db, "tipos_presentacion", nombre, f"Presentación en {nombre}")
+
+    # 4. Categorías de tostado
+    for nombre in ("Sin Seleccionar", "PT", "Descarte"):
+        _upsert_nombre(db, "categorias_tostado", nombre, f"Categoría: {nombre}")
+
+    # 5. Tipos de gasto
+    for nombre in ("Fijo", "Variable"):
+        _upsert_nombre(db, "tipos_gasto", nombre, f"Tipo de gasto {nombre}")
+
+    # Necesitamos los IDs de tipos_gasto para los siguientes registros
+    tipos_gasto_map: dict[str, str] = {}
+    resp = db.table("tipos_gasto").select("id, nombre").execute()
+    for row in resp.data or []:
+        tipos_gasto_map[row["nombre"]] = row["id"]
+
+    # 6. Categorías de gasto (requieren tipo_gasto_id)
+    categorias_gasto = [
         ("Servicios", "Variable", "Luz, agua, internet, etc."),
         ("Empaque", "Variable", "Bolsas de café, etiquetas, etc."),
         ("Materia Prima", "Variable", "Compra de café verde u otros insumos."),
         ("Alquiler", "Fijo", "Alquiler del local o galpón."),
         ("Sueldos", "Fijo", "Pago de nómina de personal."),
-        ("Otros", "Variable", "Otros gastos no categorizados.")
+        ("Otros", "Variable", "Otros gastos no categorizados."),
     ]
-    for name, type_name, desc in cat_gastos:
-        type_id = tipos_gasto_ids.get(type_name)
-        if not type_id:
-            print(f"  Skipping {name}: ID for type {type_name} not found")
-            continue
-        try:
-            # Use insert instead of upsert since no unique constraint on nombre
-            existing = db.table("categorias_gasto").select("id").eq("nombre", name).execute()
-            if existing.data:
-                print(f"  Already exists: {name}")
-                continue
-            db.table("categorias_gasto").insert({
-                "nombre": name,
-                "tipo_gasto_id": type_id,
-                "descripcion": desc
-            }).execute()
-            print(f"  Upserted categoria gasto: {name}")
-        except Exception as e:
-            print(f"  Error seeding categoria gasto {name}: {e}")
 
-    print("Seeding complete.")
+    for nombre, tipo, descripcion in categorias_gasto:
+        tipo_id = tipos_gasto_map.get(tipo)
+        if not tipo_id:
+            logger.warning("  Saltando %s: falta ID de tipo %s", nombre, tipo)
+            continue
+
+        # Verificar si ya existe (no hay unique constraint en nombre, usar insert guard)
+        existe = db.table("categorias_gasto").select("id").eq("nombre", nombre).execute()
+        if existe.data:
+            logger.info("  ↻ Ya existe categoría_gasto: %s", nombre)
+            continue
+
+        try:
+            db.table("categorias_gasto").insert(
+                {"nombre": nombre, "tipo_gasto_id": tipo_id, "descripcion": descripcion}
+            ).execute()
+            logger.info("  ✓ categorias_gasto → %s", nombre)
+        except Exception as exc:  # pragma: no cover
+            logger.error("  ✗ Error creando %s: %s", nombre, exc)
+
+    logger.info("Catálogos sembrados exitosamente.")
+
 
 if __name__ == "__main__":
-    seed()
+    seed_catalogos()

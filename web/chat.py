@@ -2,33 +2,42 @@
 web/chat.py
 Endpoint principal del chat web. Orquesta el agente IA completo.
 REUTILIZA todo el código existente del agente (classifier, parser, llm, queries).
+
+Mejoras aplicadas:
+  - Queries síncronas ejecutadas con run_in_executor para no bloquear el event loop
+  - Contexto de ESQUEMA (no datos de negocio) para evitar alucinaciones del LLM
+  - Las consultas de datos reales se fuerzan vía herramientas en agent/llm.py
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime
+from functools import partial
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 # ── Reutilizar agente existente ────────────────────────────────────────────
 from agent.classifier import Intencion, clasificar_intencion
+from agent.intent_helpers import es_intencion_registro
 from agent.llm import generate_text
 from agent.parser import parsear_mensaje
+from database.schema_info import INTENCION_TABLA, formatear_esquema_tabla
 
 # ── Reutilizar base de datos ───────────────────────────────────────────────
-from database import queries
+# (las consultas de datos van por herramientas, no por contexto precargado)
 
 # ── Reutilizar helpers ────────────────────────────────────────────────────
-from utils.helpers import formato_usd, nombre_mes
+from utils.helpers import nombre_mes
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["Chat"])
 
-# Almacén de sesiones en memoria (para producción considerar Redis)
+# Almacén de sesiones en memoria (para producción considerar Redis o tabla Supabase)
 _sessions: dict[str, list[dict]] = {}
 
 
@@ -75,116 +84,133 @@ def _save_message(session_id: str, role: str, content: str) -> None:
         "timestamp": datetime.utcnow().isoformat(),
     })
 
-    # Evitar consumo ilimitado de memoria
+    # Evitar consumo ilimitado de memoria — ventana deslizante de 20 mensajes
     if len(_sessions[session_id]) > 20:
         _sessions[session_id] = _sessions[session_id][-20:]
 
 
 # ===========================================================================
-# Construcción de contexto desde la BD (reutiliza database/queries.py)
+# Construcción de contexto desde la BD
 # ===========================================================================
 
-async def _build_context(intencion: Intencion, texto: str) -> str:
+def _build_context_sync(intencion: Intencion, texto: str, session_id: str = "") -> str:
     """
-    Consulta la base de datos según la intención detectada.
-    Devuelve un bloque de texto para enriquecer la respuesta de Gemini.
+    Construye contexto de ESQUEMA (estructura de tablas), NO datos de negocio.
+    Los datos reales solo llegan al usuario vía herramientas (tools).
     """
-    lineas: list[str] = []
+    lineas: list[str] = [
+        "⚠️ REGLA CRÍTICA: Este contexto solo describe la ESTRUCTURA de las tablas.",
+        "Para mostrar datos reales (clientes, stock, ventas, etc.) DEBES llamar la herramienta correspondiente.",
+        "NUNCA inventes nombres, cantidades, precios ni registros que no vengan de una herramienta.\n",
+    ]
 
     try:
-        if intencion == Intencion.INVENTARIO:
-            productos = queries.listar_productos()
-            if productos:
-                lineas.append("📦 STOCK ACTUAL:")
-                for p in productos:
+        # Detectar si el mensaje contiene datos estructurados (ej: "Nombre:", "Teléfono:")
+        # Buscamos patrones más flexibles
+        texto_lower = texto.lower()
+        tiene_datos_estructurados = any(
+            kw in texto_lower for kw in ["nombre", "telefono", "teléfono", "email", "correo", "direccion", "ruc", "cedula", "precio", "monto", "cantidad"]
+        )
+
+        # Revisar historial para detectar flujo de registro
+        en_flujo_registro = False
+        tabla_registro = None
+        if session_id and session_id in _sessions:
+            history = _sessions[session_id]
+            for msg in reversed(history):
+                if msg["role"] == "assistant":
+                    if "ESQUEMA REAL — tabla" in msg["content"]:
+                        # El mensaje anterior mostró un esquema, estamos en flujo de registro
+                        en_flujo_registro = True
+                        # Extraer nombre de la tabla del esquema
+                        if "clientes" in msg["content"]:
+                            tabla_registro = "clientes"
+                        elif "ventas" in msg["content"]:
+                            tabla_registro = "ventas"
+                        elif "compras" in msg["content"]:
+                            tabla_registro = "compras"
+                        elif "gastos" in msg["content"]:
+                            tabla_registro = "gastos"
+                        break
+
+        if es_intencion_registro(texto) or (en_flujo_registro and tiene_datos_estructurados):
+            tabla = tabla_registro or INTENCION_TABLA.get(intencion.value)
+            if tabla:
+                # Si el mensaje contiene datos estructurados o estamos en flujo de registro
+                if tiene_datos_estructurados or en_flujo_registro:
                     lineas.append(
-                        f"  • {p['nombre']}: {p['stock']} {p.get('unidad', 'kg')} | "
-                        f"Precio venta: {formato_usd(p.get('precio_venta', 0))}"
+                        f"📝 El usuario está enviando DATOS para registrar en tabla '{tabla}'. "
+                        "EXTRAE los datos del mensaje y llama a la herramienta de registro correspondiente "
+                        "con esos datos. Si faltan datos obligatorios, pídelos. Si están completos, "
+                        "pide confirmación antes de llamar la herramienta con confirmar=True."
+                    )
+                else:
+                    lineas.append(formatear_esquema_tabla(tabla))
+                    lineas.append(
+                        "\n📝 El usuario quiere REGISTRAR. Pide los campos obligatorios listados arriba. "
+                        "No llames herramientas de escritura hasta que tengas los datos y el usuario confirme."
                     )
             else:
-                lineas.append("No hay productos registrados en inventario.")
+                lineas.append(
+                    "📝 El usuario quiere registrar algo. Usa `consultar_esquema_tabla` "
+                    "para ver la estructura real de la tabla antes de pedir datos."
+                )
 
         elif intencion == Intencion.CLIENTE:
-            clientes = queries.listar_clientes()
-            if clientes:
-                from database.supabase_client import get_client
-                db = get_client()
-                lineas.append("👥 CLIENTES REGISTRADOS:")
-                for c in clientes:
-                    # Calcular deuda real sumando el monto pendiente de sus ventas
-                    ventas_resp = db.table("ventas").select("monto_pendiente").eq("cliente_id", c["id"]).execute()
-                    deuda = sum(float(v["monto_pendiente"] or 0.0) for v in ventas_resp.data) if ventas_resp.data else 0.0
-                    lineas.append(
-                        f"  • {c['nombre']} | "
-                        f"Tel: {c.get('telefono', 'N/A')} | "
-                        f"Deuda: {formato_usd(deuda)}"
-                    )
-            else:
-                lineas.append("No hay clientes registrados.")
+            lineas.append(formatear_esquema_tabla("clientes"))
+            lineas.append("\n👥 Para listar o buscar clientes usa `listar_clientes` o `buscar_cliente`.")
 
-        elif intencion == Intencion.REPORTE:
-            entidades = parsear_mensaje(texto)
-            if entidades.mes and entidades.anio:
-                reporte = queries.obtener_reporte(entidades.mes, entidades.anio)
-                lineas.append(
-                    f"📊 REPORTE CONTABLE {nombre_mes(entidades.mes).upper()} {entidades.anio}:"
-                )
-                lineas.append(f"  💰 Ingresos por ventas:   {formato_usd(reporte['ingresos'])}")
-                lineas.append(f"  📥 Compras a proveedores: {formato_usd(reporte['total_compras'])}")
-                lineas.append(f"  💸 Gastos operativos:     {formato_usd(reporte['total_gastos'])}")
-                lineas.append(f"  📈 Utilidad neta:         {formato_usd(reporte['utilidad'])}")
-                lineas.append(f"  🛒 Total ventas:          {reporte['num_ventas']}")
-                lineas.append(f"  📦 Total compras:         {reporte['num_compras']}")
-            else:
-                lineas.append("Período no especificado. Ejemplo: 'reporte junio 2026'")
+        elif intencion == Intencion.INVENTARIO:
+            lineas.append(formatear_esquema_tabla("cafe_tostado"))
+            lineas.append("")
+            lineas.append(formatear_esquema_tabla("cafe_verde"))
+            lineas.append("\n📦 Para ver stock real usa `consultar_inventario`.")
 
         elif intencion == Intencion.VENTA:
-            productos = queries.listar_productos()
-            clientes = queries.listar_clientes()
-            if productos:
-                lineas.append("☕ PRODUCTOS DISPONIBLES PARA VENTA:")
-                for p in productos:
-                    lineas.append(
-                        f"  • ID:{p['id']} | {p['nombre']} | "
-                        f"Stock: {p['stock']} {p.get('unidad', 'kg')} | "
-                        f"Precio: {formato_usd(p.get('precio_venta', 0))}"
-                    )
-            if clientes:
-                lineas.append("👥 CLIENTES:")
-                for c in clientes:
-                    lineas.append(f"  • ID:{c['id']} | {c['nombre']}")
+            lineas.append(formatear_esquema_tabla("ventas"))
+            lineas.append("\n💰 Para listar ventas usa `listar_ventas`. Para registrar, pide datos y confirma.")
 
         elif intencion == Intencion.COMPRA:
-            cafe_verde = queries.listar_cafe_verde()
-            if cafe_verde:
-                lineas.append("📥 INVENTARIO DE CAFÉ VERDE (MATERIA PRIMA):")
-                for cv in cafe_verde:
-                    prov_nombre = cv.get("proveedores", {}).get("nombre", "Desconocido") if cv.get("proveedores") else "Desconocido"
-                    lineas.append(
-                        f"  • ID:{cv['id']} | {cv['variedad']} ({cv['calidad']} - {cv['etapa']}) | "
-                        f"Stock actual: {cv['cantidad_disponible_kg']} kg | Prov: {prov_nombre}"
-                    )
+            lineas.append(formatear_esquema_tabla("compras"))
+            lineas.append("\n📥 Para ver proveedores usa `listar_proveedores`.")
 
         elif intencion == Intencion.GASTO:
-            lineas.append("💸 Para registrar un gasto, indica: monto y descripción.")
-            lineas.append("Ejemplo: 'Gasto de $100 en empaque' o 'Pagué $50 de luz'")
+            lineas.append(formatear_esquema_tabla("gastos"))
+            lineas.append("\n💸 Las categorías de gasto se muestran en el esquema (valores reales de la BD).")
+
+        elif intencion == Intencion.REPORTE:
+            lineas.append("📊 Para reportes contables usa `consultar_reporte(mes, anio)` con datos reales de la BD.")
 
         elif intencion == Intencion.CIERRE:
-            lineas.append("🔒 CIERRE DE MES:")
+            now = datetime.now()
             lineas.append(
-                "Al cerrar el mes se archivarán todos los datos del período "
-                "y se calculará la utilidad neta."
+                f"🔒 Cierre contable de {nombre_mes(now.month)} {now.year}. "
+                "Usa `consultar_reporte` para mostrar cifras reales antes de `cerrar_mes`."
             )
+
+        elif intencion in (Intencion.DESCONOCIDO, Intencion.SALUDO):
             lineas.append(
-                "Stock remanente y deudas pendientes se arrastrarán al mes siguiente."
+                "Puedo ayudarte con clientes, inventario, ventas, compras, gastos y reportes. "
+                "Toda la información viene de la base de datos — no invento datos."
             )
-            lineas.append("¿Deseas ver el resumen antes de confirmar el cierre?")
 
     except Exception as exc:
-        logger.error("Error construyendo contexto BD: %s", exc, exc_info=True)
-        lineas.append(f"[Error consultando base de datos: {exc}]")
+        logger.error("Error construyendo contexto de esquema: %s", exc, exc_info=True)
+        lineas.append(f"[Error consultando esquema: {exc}]")
 
     return "\n".join(lineas)
+
+
+async def _build_context(intencion: Intencion, texto: str, session_id: str = "") -> str:
+    """
+    Versión async: ejecuta _build_context_sync en el threadpool
+    para no bloquear el event loop de FastAPI.
+    """
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        None,
+        partial(_build_context_sync, intencion, texto, session_id)
+    )
 
 
 # ===========================================================================
@@ -192,34 +218,44 @@ async def _build_context(intencion: Intencion, texto: str) -> str:
 # ===========================================================================
 
 @router.post("/chat", response_model=ChatResponse, summary="Enviar mensaje al agente")
-async def chat_endpoint(request: Request, body: ChatRequest):
+async def chat_endpoint(body: ChatRequest):
     """
     Endpoint principal del chat web.
     Recibe mensaje del usuario → clasifica intención → consulta BD
-    → genera respuesta con Gemini → devuelve JSON al frontend.
+    → genera respuesta con Groq → devuelve JSON al frontend.
     """
+    if not body.mensaje.strip():
+        raise HTTPException(status_code=400, detail="El mensaje no puede estar vacío.")
+
     session_id = _get_or_create_session(body)
     texto = body.mensaje.strip()
 
     # Guardar mensaje del usuario en historial de sesión
     _save_message(session_id, "user", texto)
 
-    # ── 1. Clasificar intención (reutilizar agente existente) ───────────────
+    # ── 1. Clasificar intención ──────────────────────────────────────────
     intencion = clasificar_intencion(texto)
     logger.info(
         "[Chat %s] Intención: %s | Mensaje: %.100s",
         session_id[:8], intencion.value, texto,
     )
 
-    # ── 2. Construir contexto desde BD (reutilizar queries existentes) ──────
-    contexto_bd = await _build_context(intencion, texto)
+    try:
+        # ── 2. Construir contexto desde BD (no bloquea el event loop) ────
+        contexto_bd = await _build_context(intencion, texto, session_id)
 
-    # ── 3. Generar respuesta con Gemini (reutilizar LLM existente) ──────────
-    respuesta = generate_text(
-        user_message=texto,
-        context=contexto_bd,
-        history=_get_history(session_id),
-    )
+        # ── 3. Generar respuesta con Groq (ejecutar en threadpool) ──────
+        loop = asyncio.get_event_loop()
+        respuesta = await loop.run_in_executor(
+            None,
+            partial(generate_text, texto, contexto_bd, _get_history(session_id), intencion)
+        )
+    except Exception as exc:
+        logger.error("Error generando respuesta: %s", exc, exc_info=True)
+        respuesta = (
+            "❌ Hubo un error interno al procesar tu mensaje. "
+            "Intenta de nuevo en unos segundos. Si persiste, contacta al administrador."
+        )
 
     # Guardar respuesta del agente en historial
     _save_message(session_id, "assistant", respuesta)
@@ -239,10 +275,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 @router.get("/history/{session_id}", summary="Historial de conversación")
 async def get_history(session_id: str):
     """Obtener historial de conversación de una sesión."""
+    history = _get_history(session_id)
     return {
         "session_id": session_id,
-        "messages": _get_history(session_id),
-        "count": len(_get_history(session_id)),
+        "messages": history,
+        "count": len(history),
     }
 
 

@@ -1,13 +1,12 @@
 """
 utils/helpers.py
 Funciones de utilidad compartidas por toda la aplicación.
-Incluye formateo de moneda, fechas y texto para respuestas del agente.
+Formateo de moneda, fechas y texto para respuestas del agente.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Optional
 
 
 # ---------------------------------------------------------------------------
@@ -17,8 +16,11 @@ from typing import Optional
 def formato_usd(valor: float) -> str:
     """
     Formatea un número como moneda USD con 2 decimales.
-    Ejemplo: 1234.5 → '$1,234.50'
+    Negativos se prefijan con signo (ej: -50.25 → '-$50.25').
+    Ejemplo: 1234.5 → '$1,234.50'.
     """
+    if valor < 0:
+        return f"-${abs(valor):,.2f}"
     return f"${valor:,.2f}"
 
 
@@ -37,11 +39,10 @@ def formato_fecha(d: date | datetime | str) -> str:
     Acepta objetos date, datetime o strings ISO (YYYY-MM-DD).
     """
     if isinstance(d, str):
-        # Intentar parsear string ISO
         try:
             d = date.fromisoformat(d[:10])
         except ValueError:
-            return d  # Devolver tal cual si no se puede parsear
+            return d
 
     if isinstance(d, datetime):
         return d.strftime("%d/%m/%Y %H:%M")
@@ -72,43 +73,13 @@ def nombre_mes(mes: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Formateo de listas para WhatsApp
-# ---------------------------------------------------------------------------
-
-def lista_whatsapp(items: list[str], titulo: Optional[str] = None) -> str:
-    """
-    Formatea una lista de items para enviar por WhatsApp.
-    Usa viñetas y opcionalmente un título en negrita.
-    """
-    lineas = []
-    if titulo:
-        lineas.append(f"*{titulo}*")
-    for item in items:
-        lineas.append(f"• {item}")
-    return "\n".join(lineas)
-
-
-def tabla_whatsapp(filas: list[dict], columnas: list[str]) -> str:
-    """
-    Formatea una tabla simple (sin bordes) para WhatsApp.
-    Ideal para reportes cortos.
-    """
-    lineas = []
-    for fila in filas:
-        partes = [str(fila.get(col, "")) for col in columnas]
-        lineas.append(" | ".join(partes))
-    return "\n".join(lineas)
-
-
-# ---------------------------------------------------------------------------
 # Truncado seguro de texto
 # ---------------------------------------------------------------------------
 
 def truncar(texto: str, max_chars: int = 4000) -> str:
     """
-    Trunca un texto al máximo de caracteres permitido.
-    WhatsApp acepta hasta ~65,536 caracteres, pero para respuestas
-    del agente conviene limitarlo a ~4000 para legibilidad.
+    Trunca un texto al máximo de caracteres permitido para mantener
+    respuestas legibles.
     """
     if len(texto) <= max_chars:
         return texto

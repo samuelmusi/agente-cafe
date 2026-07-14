@@ -2,7 +2,7 @@
 agent/parser.py
 Extrae entidades estructuradas del mensaje del usuario.
 Combina expresiones regulares para datos numéricos/fechas con
-Gemini para extracción semántica de nombres y entidades complejas.
+el modelo LLM para extracción semántica de nombres y entidades complejas.
 """
 
 from __future__ import annotations

@@ -5,16 +5,16 @@ uvicorn[standard]==0.34.3
 # ── Database ─────────────────────────────────────────────────────────────────
 supabase==2.31.0
 
-# ── Google Gemini (nuevo SDK — google-generativeai fue deprecado Nov 2025) ────
-google-genai==2.10.0
-
 # ── Configuración y validación ────────────────────────────────────────────────
-# NOTA: google-genai 2.10.0 requiere pydantic>=2.12.5
+# NOTA: pydantic 2.10.6 es compatible con FastAPI 0.139.0 (<3.x)
 python-dotenv==1.1.0
-pydantic>=2.12.5
-pydantic-settings>=2.9.1
+pydantic==2.10.6
+pydantic-settings==2.9.1
 
 # ── HTTP / Static files ───────────────────────────────────────────────────────
 httpx==0.28.1
 python-multipart==0.0.20
 aiofiles==24.1.0
+
+# ── Groq API (cerebro del agente — Llama 3.1 vía Groq) ────────────────────────
+groq==1.5.0
