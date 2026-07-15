@@ -132,26 +132,7 @@ agente-cafe/
 
 ---
 
-## 🔧 Configuración (`.env`)
 
-```env
-# Supabase
-SUPABASE_URL=https://xxxxx.supabase.co
-SUPABASE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-SUPABASE_SERVICE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-
-# Groq (IA)
-GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxx
-GROQ_MODEL=llama-3.3-70b-versatile
-
-# App
-APP_NAME=AgenteCafe
-DEBUG=false
-SECRET_KEY=clave-secreta-larga-y-segura
-AGENT_API_KEY=clave-para-endpoints-admin
-```
-
----
 
 ## 🚀 Ejecución
 
@@ -293,25 +274,12 @@ Usuario: "Reporte de julio 2026"
 Agente: 📊 Ejecuta consultar_reporte(7, 2026) → Ingresos, compras, gastos, utilidad
 ```
 
----
 
-## 🐛 Troubleshooting
-
-| Problema | Solución |
-|----------|----------|
-| `ModuleNotFoundError: auth` | Eliminado. Usar `main.py` actualizado |
-| `429 Rate limit Groq` | Esperar o upgrade a Dev Tier en console.groq.com |
-| `400 tool not in request.tools` | Verificar `llm.py` tiene todas las tools en `_get_tool_definitions()` |
-| Audio no transcribe | Requiere HTTPS en producción (Groq Whisper) |
-| BD no conecta | Verificar `SUPABASE_URL` y `SUPABASE_KEY` en `.env` |
-
----
 
 ## 📄 Licencia
 
 MIT — Libre para uso comercial y personal.
 
----
 
 ## 👨‍💻 Para Desarrolladores
 
