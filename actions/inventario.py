@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from auth import require_api_key
 from database import queries
 from database.models import Producto, ProductoCreate, ProductoUpdate, MensajeRespuesta
 from utils.helpers import formato_usd
@@ -48,6 +49,7 @@ async def get_stock(buscar: Optional[str] = Query(None, description="Filtrar por
     response_model=Producto,
     status_code=status.HTTP_201_CREATED,
     summary="Crear producto",
+    dependencies=[Depends(require_api_key)],
 )
 async def crear_producto(datos: ProductoCreate):
     """Registra un nuevo producto (café tostado) en el catálogo."""

@@ -24,6 +24,7 @@ from config.system_prompt import SYSTEM_PROMPT
 from agent.classifier import Intencion
 from agent.intent_helpers import (
     es_intencion_registro,
+    es_consulta_datos,
     extraer_nombre_propio,
     herramienta_lectura_forzada,
 )
@@ -41,6 +42,7 @@ _WRITE_TOOLS = {
     "eliminar_cliente",
     "registrar_pago",
     "registrar_cliente",
+    "registrar_proveedor",
     "cerrar_mes",
 }
 
@@ -112,6 +114,7 @@ def _get_tool_mapping() -> dict[str, object]:
         listar_ventas,
         listar_proveedores,
         registrar_cliente,
+        registrar_proveedor,
         consultar_esquema_tabla,
     )
 
@@ -131,6 +134,8 @@ def _get_tool_mapping() -> dict[str, object]:
         "listar_ventas": listar_ventas,
         "listar_proveedores": listar_proveedores,
         "registrar_cliente": registrar_cliente,
+        "registrar_proveedor": registrar_proveedor,
+        "consultar_esquema_tabla": consultar_esquema_tabla,
     }
 
 
@@ -378,6 +383,42 @@ def _get_tool_definitions() -> list[ChatCompletionToolParam]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "registrar_proveedor",
+                "description": "Registra un nuevo proveedor de café verde (finca, exportador, cooperativa).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "nombre": {"type": "string"},
+                        "contacto": {"type": "string"},
+                        "telefono": {"type": "string"},
+                        "email": {"type": "string"},
+                        "pais_origen": {"type": "string"},
+                        "region": {"type": "string"},
+                        "certificaciones": {"type": "string"},
+                        "notas": {"type": "string"},
+                        "confirmar": {"type": "boolean"},
+                    },
+                    "required": ["nombre"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "consultar_esquema_tabla",
+                "description": "Consulta la estructura REAL de una tabla de la base de datos (campos, tipos, obligatoriedad y catálogos). Úsala ANTES de pedir datos al usuario para un registro.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tabla": {"type": "string", "description": "Nombre de la tabla (clientes, ventas, compras, gastos, cafe_tostado, cafe_verde)"},
+                    },
+                    "required": ["tabla"],
+                },
+            },
+        },
     ]
 
 
@@ -515,8 +556,8 @@ def generate_text(
         response = client.chat.completions.create(
             model=settings.groq_model,
             messages=messages,
-            temperature=0.1,
-            max_completion_tokens=768,
+            temperature=0.2,
+            max_completion_tokens=1024,
             tools=tools,
             tool_choice=tool_choice,
         )
@@ -561,7 +602,7 @@ def generate_text(
 
 
 def transcribe_audio(audio_path: Path) -> str:
-    """Transcribe un archivo de audio usando la API de Groq."""
+    """Transcribe un archivo de audio usando la API de Groq (Whisper)."""
     client = _get_client()
 
     try:
@@ -577,10 +618,11 @@ def transcribe_audio(audio_path: Path) -> str:
             ".aac": "audio/aac",
             ".webm": "audio/webm",
         }
-        mime_type = mime_map.get(suffix, "audio/ogg")
+        mime_type = mime_map.get(suffix, "audio/webm")
 
+        # IMPORTANTE: Usar modelo Whisper, NO el modelo LLM
         response = client.audio.transcriptions.create(
-            model=settings.groq_model,
+            model="whisper-large-v3-turbo",
             file=audio_bytes,
             file_content_type=mime_type,
         )

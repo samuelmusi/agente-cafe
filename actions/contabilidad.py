@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
+from auth import require_api_key
 from database import queries
 from database.models import GastoCreate, Gasto
 from utils.helpers import formato_usd, nombre_mes
@@ -25,6 +26,7 @@ router = APIRouter()
     response_model=dict,
     status_code=status.HTTP_201_CREATED,
     summary="Registrar gasto",
+    dependencies=[Depends(require_api_key)],
 )
 async def registrar_gasto(datos: GastoCreate):
     """Registra un gasto operativo (servicios, alquiler, etc.)."""

@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 
+from auth import require_api_key
 from database import queries
 from database.models import Cliente, ClienteCreate
 
@@ -66,6 +67,7 @@ async def buscar_cliente(nombre: str = Path(..., min_length=1, description="Nomb
     response_model=Cliente,
     status_code=status.HTTP_201_CREATED,
     summary="Crear cliente",
+    dependencies=[Depends(require_api_key)],
 )
 async def crear_cliente(datos: ClienteCreate):
     """Registra un nuevo cliente en el sistema."""

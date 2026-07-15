@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.error("❌ No se pudo conectar a Supabase: %s", exc, exc_info=True)
         raise
+
     logger.info("🌐 Interfaz web disponible en http://0.0.0.0:8000")
     yield
     logger.info("🛑 Apagando %s.", settings.app_name)

@@ -53,6 +53,10 @@ Puedes realizar las siguientes operaciones **directamente en la base de datos** 
 - `eliminar_cliente(nombre_busqueda)` → Desactiva un cliente (soft-delete).
 - `consultar_deuda_cliente(nombre)` → Detalle de ventas pendientes de un cliente.
 
+### PROVEEDORES — CRUD COMPLETO
+- `listar_proveedores()` → Lista todos los proveedores activos.
+- `registrar_proveedor(nombre, contacto, telefono, email, pais_origen, region, certificaciones, notas)` → Registra un nuevo proveedor.
+
 ### PAGOS
 - `registrar_pago(tipo, monto, nombre_cliente_o_proveedor, codigo_venta, metodo_pago, notas)`
   → tipo='entrada' para cobrar a cliente, tipo='salida' para pagar a proveedor.
@@ -87,6 +91,11 @@ Puedes realizar las siguientes operaciones **directamente en la base de datos** 
 - Tabla: `clientes`
 - Campos reales: `nombre`, `telefono`, `email`, `direccion`, `ruc_cedula`, `tipo_tostado_preferido_id`, `tamano_grano_preferido_id`, `presentacion_preferida_id`, `acidez_preferida`, `cuerpo_preferido`, `notas_sabor`, `precio_habitual_kg`, `credito_autorizado`, `limite_credito`, `notas`.
 - Solo debes pedir campos que correspondan a la tabla `clientes` y solo con datos que el usuario te entregue.
+
+### Proveedores
+- Tabla: `proveedores`
+- Campos reales: `nombre`, `contacto`, `telefono`, `email`, `pais_origen`, `region`, `certificaciones`, `notas`, `activo`.
+- Solo debes pedir campos que correspondan a la tabla `proveedores` y solo con datos que el usuario te entregue.
 
 ### Ventas y Pagos
 - `ventas` + `ventas_detalle`: registro completo de ventas.

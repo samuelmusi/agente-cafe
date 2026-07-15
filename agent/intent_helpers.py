@@ -97,6 +97,13 @@ def herramienta_lectura_forzada(intencion: Intencion, texto: str) -> str | None:
         if es_consulta_datos(texto):
             return "listar_proveedores"
 
+    # PROVEEDOR: forzar listado de proveedores si es consulta
+    if intencion == Intencion.PROVEEDOR:
+        if es_intencion_registro(texto):
+            return None
+        if es_consulta_datos(texto):
+            return "listar_proveedores"
+
     # GASTO: forzar esquema si es consulta
     if intencion == Intencion.GASTO:
         if es_consulta_datos(texto):
@@ -104,6 +111,20 @@ def herramienta_lectura_forzada(intencion: Intencion, texto: str) -> str | None:
 
     # DESCONOCIDO: intentar inferir si es una consulta de datos
     if intencion == Intencion.DESCONOCIDO:
+        # Si es intención de registro pero classifier falló, inferir tabla
+        if es_intencion_registro(texto):
+            if "café verde" in t or "cafe verde" in t or "materia prima" in t or "verde" in t:
+                return "consultar_esquema_tabla"
+            if "café tostado" in t or "cafe tostado" in t or "tostado" in t:
+                return "consultar_esquema_tabla"
+            if "cliente" in t:
+                return "consultar_esquema_tabla"
+            if "proveedor" in t:
+                return "consultar_esquema_tabla"
+            if "gasto" in t:
+                return "consultar_esquema_tabla"
+            return "consultar_esquema_tabla"
+        
         if es_consulta_datos(texto):
             # Si menciona clientes, stock, ventas, etc., forzar herramienta apropiada
             if "cliente" in t:

@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from auth import require_api_key
 from database import queries
 from database.models import CompraCreate
 
@@ -22,6 +23,7 @@ router = APIRouter()
     response_model=dict,
     status_code=status.HTTP_201_CREATED,
     summary="Registrar compra",
+    dependencies=[Depends(require_api_key)],
 )
 async def registrar_compra(datos: CompraCreate):
     """

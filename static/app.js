@@ -13,6 +13,9 @@ let sessionId = localStorage.getItem('cafe_session_id') || crypto.randomUUID();
 localStorage.setItem('cafe_session_id', sessionId);
 
 let isWaiting = false;   // Evitar múltiples envíos simultáneos
+let mediaRecorder = null;
+let audioChunks = [];
+let isRecording = false;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REFERENCIAS AL DOM
@@ -24,6 +27,7 @@ const el = {
   form:       document.getElementById('chatForm'),
   input:      document.getElementById('msgInput'),
   sendBtn:    document.getElementById('sendBtn'),
+  audioBtn:   document.getElementById('audioBtn'),
   statusDot:  document.getElementById('statusDot'),
   statusText: document.getElementById('statusText'),
 };
@@ -35,7 +39,147 @@ const el = {
 document.addEventListener('DOMContentLoaded', () => {
   loadHistory();
   el.input.focus();
+  initAudioRecording();
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GRABACIÓN DE AUDIO
+// ─────────────────────────────────────────────────────────────────────────────
+
+function initAudioRecording() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    console.warn('[Audio] MediaDevices API no disponible');
+    el.audioBtn.style.display = 'none';
+    return;
+  }
+
+  // Mantener presionado para grabar
+  el.audioBtn.addEventListener('mousedown', startRecording);
+  el.audioBtn.addEventListener('touchstart', startRecording, { passive: true });
+  
+  document.addEventListener('mouseup', stopRecording);
+  document.addEventListener('touchend', stopRecording);
+
+  // Prevenir que el botón de audio envíe el form
+  el.audioBtn.addEventListener('click', (e) => e.preventDefault());
+}
+
+async function startRecording(e) {
+  if (isWaiting || isRecording) return;
+  
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ 
+      audio: { 
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      } 
+    });
+    
+    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+    audioChunks = [];
+    
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data.size > 0) audioChunks.push(event.data);
+    };
+    
+    mediaRecorder.onstop = async () => {
+      const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+      await sendAudio(audioBlob);
+      
+      // Detener todas las pistas
+      stream.getTracks().forEach(track => track.stop());
+    };
+    
+    mediaRecorder.start(100); // Cada 100ms
+    isRecording = true;
+    
+    // UI feedback
+    el.audioBtn.classList.add('recording');
+    el.audioBtn.innerHTML = `
+      <svg class="w-5 h-5 animate-pulse" fill="currentColor" viewBox="0 0 24 24">
+        <rect x="6" y="4" width="4" height="16" rx="2"/>
+        <rect x="14" y="4" width="4" height="16" rx="2"/>
+      </svg>
+    `;
+    el.audioBtn.title = 'Suelta para enviar';
+    
+  } catch (err) {
+    console.error('[Audio] Error al iniciar grabación:', err);
+    addMessage('assistant', '❌ **Error de micrófono**\n\nNo pude acceder al micrófono. Verifica los permisos del navegador.');
+  }
+}
+
+function stopRecording(e) {
+  if (!isRecording || !mediaRecorder) return;
+  
+  if (mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+  }
+  
+  isRecording = false;
+  el.audioBtn.classList.remove('recording');
+  el.audioBtn.innerHTML = `
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+        d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
+    </svg>
+  `;
+  el.audioBtn.title = 'Grabar audio (mantén presionado)';
+}
+
+async function sendAudio(audioBlob) {
+  if (isWaiting) return;
+  
+  setTyping(true);
+  
+  try {
+    const formData = new FormData();
+    formData.append('audio', audioBlob, 'recording.webm');
+    formData.append('session_id', sessionId);
+    
+    const response = await fetch('/api/transcribe', {
+      method: 'POST',
+      body: formData,
+    });
+    
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 200)}`);
+    }
+    
+    const data = await response.json();
+    
+    if (data.session_id && data.session_id !== sessionId) {
+      sessionId = data.session_id;
+      localStorage.setItem('cafe_session_id', sessionId);
+    }
+    
+    const transcript = data.text?.trim();
+    
+    if (transcript) {
+      // Mostrar lo que se transcribió como mensaje del usuario
+      addMessage('user', `🎙️ ${transcript}`);
+      // Enviar al chat automáticamente
+      await sendMessage(transcript);
+    } else {
+      addMessage('assistant', '🎙️ No se detectó voz en el audio. Intenta hablar más cerca del micrófono.');
+      setTyping(false);
+    }
+    
+    setStatus(true);
+    
+  } catch (error) {
+    console.error('[Audio] Error:', error);
+    setStatus(false);
+    addMessage('assistant',
+      '❌ **Error al procesar audio**\n\n' +
+      `*${error.message}*`
+    );
+    setTyping(false);
+    el.input.focus();
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RENDERIZADO DE MENSAJES

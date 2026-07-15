@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     # ── Groq ─────────────────────────────────────────────────
     groq_api_key: str = Field(default="")
-    groq_model: str = "llama-3.1-8b-instant"
+    groq_model: str = "llama-3.3-70b-versatile"
 
     # ── App ──────────────────────────────────────────────
     app_name: str = "AgenteCafe"
@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # Lista de orígenes permitidos para CORS (separados por coma en env).
     # En producción, define CORS_ORIGINS="https://tu-dominio.com,https://otro.com".
     cors_origins: List[str] = Field(default_factory=list)
+
+    # ── Auth ─────────────────────────────────────────────────
+    agent_api_key: str = Field(default="")
 
     model_config = SettingsConfigDict(
         env_file=".env",

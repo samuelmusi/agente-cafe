@@ -98,10 +98,23 @@
       transition: background 0.15s, transform 0.1s;
     }
     .quick-btn:hover { transform: translateX(2px); }
+
+    /* ── Audio Recording ────────────────────────────────── */
+    #audioBtn.recording {
+      background: #fef3c7 !important;
+      color: #d97706 !important;
+      box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.3);
+      animation: pulse-ring 1.5s infinite;
+    }
+    @keyframes pulse-ring {
+      0% { box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.3); }
+      50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0.1); }
+      100% { box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.3); }
+    }
   </style>
 </head>
 
-<body class="bg-cafe-50 font-sans h-screen flex flex-col overflow-hidden select-none">
+<body class="bg-cafe-50 font-sans h-screen flex flex-col overflow-hidden">
 
   <!-- ═══════════════════════════════════════════════════════
        HEADER
@@ -234,10 +247,33 @@
               type="text"
               placeholder="Ej: 'Vendí 50kg a Jesús a $18' • 'Stock actual' • 'Reporte junio 2026'..."
               maxlength="4000"
-              class="w-full px-4 py-3 border border-cafe-300 rounded-xl text-sm bg-cafe-50 text-cafe-900 placeholder-cafe-400 focus:outline-none focus:border-amber-500 focus:bg-white transition"
+              class="w-full px-4 py-3 pr-14 border border-cafe-300 rounded-xl text-sm bg-cafe-50 text-cafe-900 placeholder-cafe-400 focus:outline-none focus:border-amber-500 focus:bg-white transition"
               aria-label="Mensaje para el agente"
             >
+            <button
+              type="button"
+              id="audioBtn"
+              title="Grabar audio (mantén presionado)"
+              class="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-lg bg-white/50 hover:bg-amber-100 text-cafe-600 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-amber-500"
+            >
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+                  d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
+              </svg>
+            </button>
           </div>
+          <button
+            type="button"
+            id="audioBtn"
+            title="Grabar audio (mantén presionado)"
+            class="px-4 py-3 bg-gradient-to-br from-emerald-500 to-teal-600 text-white rounded-xl font-semibold text-sm hover:from-emerald-600 hover:to-teal-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-md flex items-center gap-2 transition"
+            aria-label="Grabar mensaje de voz"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+                d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
+            </svg>
+          </button>
           <button
             type="submit"
             id="sendBtn"

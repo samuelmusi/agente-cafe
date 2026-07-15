@@ -9,6 +9,7 @@ Intenciones reconocidas:
   - COMPRA:      el usuario quiere registrar una compra
   - INVENTARIO:  consulta de stock o productos
   - CLIENTE:     consulta o registro de clientes
+  - PROVEEDOR:   consulta o registro de proveedores
   - GASTO:       registro de un gasto
   - REPORTE:     solicita un reporte contable
   - CIERRE:      quiere cerrar el mes contable
@@ -27,6 +28,7 @@ class Intencion(str, Enum):
     COMPRA = "COMPRA"
     INVENTARIO = "INVENTARIO"
     CLIENTE = "CLIENTE"
+    PROVEEDOR = "PROVEEDOR"
     GASTO = "GASTO"
     REPORTE = "REPORTE"
     CIERRE = "CIERRE"
@@ -38,11 +40,12 @@ class Intencion(str, Enum):
 _KEYWORDS: list[tuple[Intencion, list[str]]] = [
     (Intencion.CIERRE,     ["cerrar mes", "cierre de mes", "cierre mensual", "cerrar periodo"]),
     (Intencion.REPORTE,    ["reporte", "balance", "resumen", "informe", "cuanto gane", "ganancia"]),
-    (Intencion.VENTA,      ["vend", "vendí", "vendi", "venta", "le vendí", "cobré", "cobrar", "factur"]),
-    (Intencion.COMPRA,     ["compr", "pedido", "proveedor", "abastec", "llegó", "llego mercancia"]),
+    (Intencion.VENTA,      ["vend", "vendí", "vendi", "venta", "le vendí", "cobré", "cobrar", "factur", "café tostado", "cafe tostado"]),
+    (Intencion.COMPRA,     ["compr", "pedido", "abastec", "llegó", "llego mercancia", "café verde", "cafe verde"]),
     (Intencion.INVENTARIO, ["stock", "inventario", "cuanto hay", "cuánto hay", "existencia", "disponible", "queda"]),
     (Intencion.GASTO,      ["gasto", "pagué", "pague", "egreso", "servicio", "alquiler", "luz", "agua", "internet"]),
     (Intencion.CLIENTE,    ["cliente", "clientes", "quién me debe", "quien me debe", "nuevo cliente"]),
+    (Intencion.PROVEEDOR,  ["proveedor", "proveedores", "nuevo proveedor", "registrar proveedor"]),
     (Intencion.SALUDO,     ["hola", "buenos", "buenas", "hey", "hi", "saludos"]),
 ]
 

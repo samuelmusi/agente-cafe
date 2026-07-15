@@ -51,6 +51,28 @@ def nueva_id() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Proveedores
+# ---------------------------------------------------------------------------
+
+class ProveedorCreate(BaseModel):
+    """Payload de creación de proveedor."""
+    nombre: str = Field(..., min_length=2, max_length=120)
+    contacto: Optional[str] = Field(None, max_length=120)
+    telefono: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=120)
+    pais_origen: Optional[str] = Field(None, max_length=100)
+    notas: Optional[str] = None
+    activo: bool = True
+
+
+class Proveedor(ProveedorCreate):
+    id: str
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
 # Clientes — mapeado COMPLETO a la tabla `clientes` de Supabase
 # ---------------------------------------------------------------------------
 

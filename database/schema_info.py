@@ -93,6 +93,18 @@ TABLAS: dict[str, dict] = {
             {"nombre": "precio_kg", "tipo": "numero", "requerido": True},
         ],
     },
+    "proveedores": {
+        "descripcion": "Proveedores de café verde y materia prima",
+        "campos": [
+            {"nombre": "nombre", "tipo": "texto", "requerido": True, "descripcion": "Nombre del proveedor o finca"},
+            {"nombre": "contacto", "tipo": "texto", "requerido": False, "descripcion": "Persona de contacto"},
+            {"nombre": "telefono", "tipo": "texto", "requerido": False, "descripcion": "Teléfono de contacto"},
+            {"nombre": "email", "tipo": "texto", "requerido": False, "descripcion": "Correo electrónico"},
+            {"nombre": "pais_origen", "tipo": "texto", "requerido": False, "descripcion": "País de origen del café"},
+            {"nombre": "notas", "tipo": "texto", "requerido": False, "descripcion": "Observaciones adicionales"},
+            {"nombre": "activo", "tipo": "booleano", "requerido": False, "descripcion": "Si el proveedor está activo"},
+        ],
+    },
 }
 
 # Mapeo intención → tabla para registros
@@ -101,6 +113,7 @@ INTENCION_TABLA: dict[str, str] = {
     "VENTA": "ventas",
     "COMPRA": "compras",
     "GASTO": "gastos",
+    "PROVEEDOR": "proveedores",
 }
 
 

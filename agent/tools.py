@@ -30,12 +30,13 @@ from database.supabase_client import get_client
 from database.models import (
     ClienteCreate,
     ClienteUpdate,
-    VentaCreate,
-    DetalleVentaCreate,
     CompraCreate,
     DetalleCompraCreate,
+    DetalleVentaCreate,
     GastoCreate,
     PagoCreate,
+    ProveedorCreate,
+    VentaCreate,
     CierreMesCreate,
 )
 from utils.helpers import formato_usd, nombre_mes, formato_fecha
@@ -260,8 +261,11 @@ def registrar_compra(
         proveedores = queries.buscar_proveedor(proveedor_nombre)
         if not proveedores:
             return (
-                f"⚠️ No encontré al proveedor '{proveedor_nombre}' en la base de datos. "
-                "No voy a crear proveedores automáticamente. Si deseas registrarlo, envía sus datos reales y confirma."
+                f"⚠️ No encontré al proveedor '{proveedor_nombre}' en la base de datos.\n"
+                f"¿Quieres que lo registre primero? Responde con:\n"
+                f"  \"Registrar proveedor {proveedor_nombre}\" (y opcionalmente contacto, teléfono, email, país, región, certificaciones)\n"
+                f"  y luego \"sí, registrar\" para crearlo.\n"
+                f"Una vez creado, podrás registrar la compra normalmente."
             )
 
         proveedor_id = proveedores[0]["id"]
@@ -932,7 +936,85 @@ def listar_proveedores() -> str:
 
 
 # ===========================================================================
-# 12. REGISTRAR CLIENTE
+# 12. REGISTRAR PROVEEDOR
+# ===========================================================================
+
+def registrar_proveedor(
+    nombre: str,
+    contacto: str = "",
+    telefono: str = "",
+    email: str = "",
+    pais_origen: str = "",
+    notas: str = "",
+    confirmar: bool = False,
+) -> str:
+    """
+    Registra un nuevo proveedor de café verde en el sistema.
+
+    Args:
+        nombre: Nombre del proveedor o finca (Obligatorio).
+        contacto: Persona de contacto.
+        telefono: Teléfono de contacto.
+        email: Correo electrónico.
+        pais_origen: País de origen del café.
+        notas: Observaciones adicionales.
+
+    Returns:
+        Confirmación del registro con el resumen del proveedor creado.
+    """
+    try:
+        db = get_client()
+
+        # Validar si el proveedor ya existe
+        existentes = queries.buscar_proveedor(nombre)
+        if existentes:
+            return f"⚠️ Ya existe un proveedor activo registrado con un nombre similar: **{existentes[0]['nombre']}**."
+
+        if not nombre or not nombre.strip():
+            return "❌ No puedo registrar un proveedor sin un nombre real. Dame el nombre del proveedor."
+
+        if not confirmar:
+            return (
+                f"📝 **Confirmación requerida**\n"
+                f"- Nombre: {nombre}\n"
+                f"- Contacto: {contacto or 'No proporcionado'}\n"
+                f"- Teléfono: {telefono or 'No proporcionado'}\n"
+                f"- Email: {email or 'No proporcionado'}\n"
+                f"- País: {pais_origen or 'No proporcionado'}\n"
+                f"No voy a inventar datos. Responde exactamente 'sí, registrar' para crear este proveedor con los datos que me diste."
+            )
+
+        # Crear proveedor (solo campos que existen en la BD)
+        payload = {
+            "nombre": nombre,
+            "activo": True
+        }
+        if contacto: payload["contacto"] = contacto
+        if telefono: payload["telefono"] = telefono
+        if email: payload["email"] = email
+        if pais_origen: payload["pais_origen"] = pais_origen
+        if notas: payload["notas"] = notas
+
+        proveedor_creado = queries.crear_proveedor(payload)
+
+        resumen = (
+            f"✅ **Proveedor registrado correctamente**\n"
+            f"- **Nombre:** {proveedor_creado['nombre']}\n"
+            f"- **Contacto:** {proveedor_creado.get('contacto') or 'N/A'}\n"
+            f"- **Teléfono:** {proveedor_creado.get('telefono') or 'N/A'}\n"
+            f"- **Email:** {proveedor_creado.get('email') or 'N/A'}\n"
+            f"- **País:** {proveedor_creado.get('pais_origen') or 'N/A'}\n"
+            f"- **Notas:** {proveedor_creado.get('notas') or 'N/A'}"
+        )
+        return resumen
+
+    except Exception as e:
+        logger.error("Error en registrar_proveedor tool: %s", e, exc_info=True)
+        return f"❌ Error técnico al registrar el proveedor: {str(e)}"
+
+
+# ===========================================================================
+# 13. REGISTRAR CLIENTE
 # ===========================================================================
 
 def registrar_cliente(

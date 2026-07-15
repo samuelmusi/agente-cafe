@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
+from auth import require_api_key
 from database import queries
 from database.models import CierreMesCreate
 from utils.helpers import formato_usd, nombre_mes
@@ -23,6 +24,7 @@ router = APIRouter()
     response_model=dict,
     status_code=status.HTTP_201_CREATED,
     summary="Cerrar período contable",
+    dependencies=[Depends(require_api_key)],
 )
 async def cerrar_mes(datos: CierreMesCreate):
     """

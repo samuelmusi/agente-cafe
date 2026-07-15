@@ -29,6 +29,7 @@ from database.models import (
     DetalleVentaCreate,
     GastoCreate,
     PagoCreate,
+    ProveedorCreate,
     VentaCreate,
     CierreMesCreate,
 )
@@ -143,6 +144,17 @@ def buscar_proveedor(nombre: str) -> list[dict]:
         .execute()
     )
     return resp.data
+
+
+def crear_proveedor(datos: ProveedorCreate) -> dict:
+    """Inserta un nuevo proveedor y devuelve el registro creado."""
+    db = get_client()
+    payload = {
+        "id": str(uuid.uuid4()),
+        **datos.model_dump(exclude_none=True),
+    }
+    resp = db.table("proveedores").insert(payload).execute()
+    return resp.data[0]
 
 
 # ===========================================================================
