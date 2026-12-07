@@ -132,7 +132,7 @@
         <h1 class="text-lg font-bold tracking-tight leading-none">AgenteCafe</h1>
         <div class="flex items-center gap-1.5 mt-0.5">
           <span id="statusDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse-slow"></span>
-          <p id="statusText" class="text-xs text-white/70">Conectado • Groq Llama 3.1</p>
+          <p id="statusText" class="text-xs text-white/70">Conectado • NVIDIA Nemotron 3 Ultra</p>
         </div>
       </div>
 
@@ -253,7 +253,7 @@
             <button
               type="button"
               id="audioBtn"
-              title="Grabar audio (mantén presionado)"
+              title="Mantén presionado para grabar audio"
               class="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-lg bg-white/50 hover:bg-amber-100 text-cafe-600 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-amber-500"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -262,18 +262,6 @@
               </svg>
             </button>
           </div>
-          <button
-            type="button"
-            id="audioBtn"
-            title="Grabar audio (mantén presionado)"
-            class="px-4 py-3 bg-gradient-to-br from-emerald-500 to-teal-600 text-white rounded-xl font-semibold text-sm hover:from-emerald-600 hover:to-teal-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-md flex items-center gap-2 transition"
-            aria-label="Grabar mensaje de voz"
-          >
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
-                d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
-            </svg>
-          </button>
           <button
             type="submit"
             id="sendBtn"
@@ -288,7 +276,7 @@
           </button>
         </form>
         <p class="text-center text-xs text-cafe-400 mt-2">
-          AgenteCafe v2.0 • Groq Llama 3.1 •
+          AgenteCafe v2.0 • NVIDIA Nemotron 3 Ultra •
           <a href="/docs" target="_blank" class="underline hover:text-cafe-600 transition">API Docs</a>
         </p>
       </footer>

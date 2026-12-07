@@ -1,41 +1,21 @@
 """
-database/models.py
-Modelos Pydantic que representan las entidades del negocio de café.
-Se usan tanto para validar entradas de la API como para tipar
-las respuestas de Supabase.
+database/models.py v4.0
+Modelos Pydantic para el esquema event-sourcing de AgenteCafe.
 
 Tablas reales en Supabase:
-  - clientes           (id, nombre, telefono, email, direccion, ruc_cedula,
-                        tipo_tostado_preferido_id, tamano_grano_preferido_id,
-                        presentacion_preferida_id, acidez_preferida,
-                        cuerpo_preferido, notas_sabor, precio_habitual_kg,
-                        credito_autorizado, limite_credito, notas, activo)
-  - cafe_tostado       (id, lote_id, categoria_id, cantidad_kg,
-                        cantidad_disponible_kg, tipo_tostado_id,
-                        tamano_grano_id, costo_kg)
-  - ventas             (id, codigo_venta, cliente_id, subtotal, descuento,
-                        impuesto, total, estado, monto_pagado, monto_pendiente,
-                        metodo_pago, notas, fecha_venta)
-  - ventas_detalle     (id, venta_id, cafe_tostado_id, cantidad_kg, precio_kg,
-                        subtotal_linea, tipo_tostado_id, tamano_grano_id,
-                        presentacion_id, notas)
-  - compras            (id, codigo_compra, proveedor_id, total, estado,
-                        monto_pagado, monto_pendiente, metodo_pago, notas,
-                        fecha_compra)
-  - compras_detalle    (id, compra_id, cafe_verde_id, cantidad_kg, precio_kg,
-                        subtotal_linea, notas)
-  - gastos             (id, categoria_id, descripcion, monto, fecha_gasto,
-                        es_recurrente, frecuencia, comprobante, notas)
-  - periodos_contables (id, mes, anio, estado, total_ventas, total_compras,
-                        total_gastos, ganancia_neta)
-  - pagos              (id, tipo, venta_id, compra_id, gasto_id, monto,
-                        fecha_pago, metodo_pago, notas)
+  - eventos_negocio    (eventos crudos con payload_json)
+  - entidades          (clientes y proveedores unificados)
+  - inventario_snapshot (stock actual de café verde y tostado)
+  - lotes_tostado      (registro de cada tueste)
+  - finanzas_snapshot  (resumen financiero por período)
+  - log_agente         (auditoría de interacciones)
+  - config_agente      (configuración del sistema)
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -51,297 +31,222 @@ def nueva_id() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Proveedores
+# Eventos de Negocio (eventos_negocio)
 # ---------------------------------------------------------------------------
 
-class ProveedorCreate(BaseModel):
-    """Payload de creación de proveedor."""
-    nombre: str = Field(..., min_length=2, max_length=120)
-    contacto: Optional[str] = Field(None, max_length=120)
-    telefono: Optional[str] = Field(None, max_length=20)
-    email: Optional[str] = Field(None, max_length=120)
-    pais_origen: Optional[str] = Field(None, max_length=100)
-    notas: Optional[str] = None
+class EventoNegocioCreate(BaseModel):
+    """Payload para crear un evento en eventos_negocio."""
+    tipo_evento: str = Field(
+        ...,
+        max_length=50,
+        description="cliente_nuevo, proveedor_nuevo, venta, compra, gasto, tostado, pago, merma, ajuste_inventario, consulta"
+    )
+    payload_json: dict = Field(default_factory=dict, description="Datos estructurados del evento")
+    mensaje_original_usuario: Optional[str] = Field(None, max_length=5000)
+    session_id: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("tipo_evento")
+    @classmethod
+    def tipo_valido(cls, v: str) -> str:
+        tipos_validos = {
+            "cliente_nuevo", "proveedor_nuevo", "venta", "compra",
+            "gasto", "tostado", "pago", "merma", "ajuste_inventario", "consulta"
+        }
+        if v not in tipos_validos:
+            raise ValueError(f"tipo_evento debe ser uno de: {', '.join(tipos_validos)}")
+        return v
+
+
+class EventoNegocio(BaseModel):
+    """Modelo completo de evento de negocio."""
+    id: str
+    tipo_evento: str
+    payload_json: dict
+    mensaje_original_usuario: Optional[str] = None
+    session_id: Optional[str] = None
+    estado_procesamiento: str = Field(default="pendiente")
+    error_procesamiento: Optional[str] = None
+    created_at: Optional[datetime] = None
+    procesado_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Entidades (clientes y proveedores unificados)
+# ---------------------------------------------------------------------------
+
+class EntidadBase(BaseModel):
+    """Base para clientes y proveedores."""
+    tipo: str = Field(..., description="cliente o proveedor")
+    nombre: str = Field(..., min_length=2, max_length=150)
+    telefono: Optional[str] = Field(None, max_length=30)
+    direccion: Optional[str] = None
     activo: bool = True
-
-
-class Proveedor(ProveedorCreate):
-    id: str
-    created_at: Optional[datetime] = None
-
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Clientes — mapeado COMPLETO a la tabla `clientes` de Supabase
-# ---------------------------------------------------------------------------
-
-class ClienteBase(BaseModel):
-    nombre: str = Field(..., min_length=2, max_length=120)
-    telefono: Optional[str] = Field(None, max_length=20)
-    email: Optional[str] = Field(None, max_length=120)
-    direccion: Optional[str] = Field(None, max_length=250)
-    ruc_cedula: Optional[str] = Field(None, max_length=30)
-
-    # Preferencias de café (Foreign Keys → UUIDs de las tablas catálogo)
-    tipo_tostado_preferido_id: Optional[str] = None
-    tamano_grano_preferido_id: Optional[str] = None
-    presentacion_preferida_id: Optional[str] = None
-
-    # Perfil sensorial
-    acidez_preferida: Optional[str] = Field(None, max_length=50)   # Alta/Media/Baja
-    cuerpo_preferido: Optional[str] = Field(None, max_length=50)   # Ligero/Medio/Intenso/Marcado
-    notas_sabor: Optional[str] = None                              # Frutal, Chocolate, etc.
-
-    # Condiciones comerciales
-    precio_habitual_kg: Optional[float] = Field(None, ge=0)
-    credito_autorizado: bool = False
-    limite_credito: Optional[float] = Field(None, ge=0)
-
-    # General
-    notas: Optional[str] = None
-    activo: bool = True
-
-
-class ClienteCreate(ClienteBase):
-    """Payload de creación de cliente (todos los campos opcionales salvo nombre)."""
-    pass
-
-
-class ClienteUpdate(BaseModel):
-    """Payload de actualización parcial de cliente."""
-    nombre: Optional[str] = Field(None, min_length=2, max_length=120)
-    telefono: Optional[str] = Field(None, max_length=20)
-    email: Optional[str] = Field(None, max_length=120)
-    direccion: Optional[str] = Field(None, max_length=250)
-    ruc_cedula: Optional[str] = Field(None, max_length=30)
-    tipo_tostado_preferido_id: Optional[str] = None
-    tamano_grano_preferido_id: Optional[str] = None
-    presentacion_preferida_id: Optional[str] = None
-    acidez_preferida: Optional[str] = None
-    cuerpo_preferido: Optional[str] = None
-    notas_sabor: Optional[str] = None
-    precio_habitual_kg: Optional[float] = Field(None, ge=0)
-    credito_autorizado: Optional[bool] = None
-    limite_credito: Optional[float] = Field(None, ge=0)
-    notas: Optional[str] = None
-    activo: Optional[bool] = None
-
-
-class Cliente(ClienteBase):
-    id: str
-    created_at: Optional[datetime] = None
-
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Productos / Inventario (Mapeado a cafe_tostado en la base de datos)
-# ---------------------------------------------------------------------------
-
-class ProductoBase(BaseModel):
-    nombre: str = Field(..., min_length=2, max_length=200)
-    descripcion: Optional[str] = Field(None, max_length=500)
-    precio_venta: float = Field(default=0.0, ge=0)
-    precio_costo: float = Field(default=0.0, ge=0)
-    stock: float = Field(default=0.0, ge=0)
-    unidad: str = Field(default="kg", max_length=20)
-
-    # Atributos de café específicos
-    tipo_tostado: Optional[str] = None
-    tamano_grano: Optional[str] = None
-    codigo_lote: Optional[str] = None
-
-
-class ProductoCreate(ProductoBase):
-    # Campos requeridos para crear cafe_tostado indirectamente o directamente
-    lote_id: Optional[str] = None
-    categoria_id: Optional[str] = None
-    tipo_tostado_id: Optional[str] = None
-    tamano_grano_id: Optional[str] = None
-
-
-class ProductoUpdate(BaseModel):
-    precio_venta: Optional[float] = Field(None, ge=0)
-    precio_costo: Optional[float] = Field(None, ge=0)
-    stock: Optional[float] = Field(None, ge=0)
-    descripcion: Optional[str] = None
-
-
-class Producto(ProductoBase):
-    id: str
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Ventas
-# ---------------------------------------------------------------------------
-
-class DetalleVentaCreate(BaseModel):
-    cafe_tostado_id: str
-    cantidad_kg: float = Field(..., gt=0)
-    precio_kg: float = Field(..., gt=0)
-    tipo_tostado_id: Optional[str] = None
-    tamano_grano_id: Optional[str] = None
-    presentacion_id: Optional[str] = None
-    notas: Optional[str] = None
-
-
-class DetalleVenta(DetalleVentaCreate):
-    id: str
-    venta_id: str
-    subtotal_linea: float
-    model_config = {"from_attributes": True}
-
-
-class VentaCreate(BaseModel):
-    cliente_id: str
-    detalles: list[DetalleVentaCreate] = Field(..., min_length=1)
-    notas: Optional[str] = Field(None, max_length=500)
-    fecha_venta: Optional[date] = None
-    metodo_pago: Optional[str] = "efectivo"
-    descuento: float = Field(default=0.0, ge=0)
-    monto_pagado: float = Field(default=0.0, ge=0)
-
-
-class Venta(BaseModel):
-    id: str
-    codigo_venta: str
-    cliente_id: str
-    subtotal: float
-    descuento: float
-    impuesto: float
-    total: float
-    estado: str
-    monto_pagado: float
-    monto_pendiente: float
-    metodo_pago: Optional[str] = None
-    fecha_venta: date
-    notas: Optional[str] = None
-    created_at: Optional[datetime] = None
-    detalles: list[DetalleVenta] = []
-
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Compras
-# ---------------------------------------------------------------------------
-
-class DetalleCompraCreate(BaseModel):
-    cafe_verde_id: str
-    cantidad_kg: float = Field(..., gt=0)
-    precio_kg: float = Field(..., gt=0)
-    notas: Optional[str] = None
-
-
-class DetalleCompra(DetalleCompraCreate):
-    id: str
-    compra_id: str
-    subtotal_linea: float
-    model_config = {"from_attributes": True}
-
-
-class CompraCreate(BaseModel):
-    proveedor_id: str
-    detalles: list[DetalleCompraCreate] = Field(..., min_length=1)
-    notas: Optional[str] = Field(None, max_length=500)
-    fecha_compra: Optional[date] = None
-    metodo_pago: Optional[str] = "efectivo"
-    monto_pagado: float = Field(default=0.0, ge=0)
-
-
-class Compra(BaseModel):
-    id: str
-    codigo_compra: str
-    proveedor_id: str
-    total: float
-    estado: str
-    monto_pagado: float
-    monto_pendiente: float
-    metodo_pago: Optional[str] = None
-    fecha_compra: date
-    notas: Optional[str] = None
-    created_at: Optional[datetime] = None
-    detalles: list[DetalleCompra] = []
-
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Gastos
-# ---------------------------------------------------------------------------
-
-class GastoCreate(BaseModel):
-    categoria_id: str
-    descripcion: str = Field(..., min_length=2, max_length=200)
-    monto: float = Field(..., gt=0)
-    fecha_gasto: Optional[date] = None
-    es_recurrente: bool = False
-    frecuencia: Optional[str] = None
-    comprobante: Optional[str] = None
-    notas: Optional[str] = Field(None, max_length=500)
-
-
-class Gasto(GastoCreate):
-    id: str
-    created_at: Optional[datetime] = None
-    model_config = {"from_attributes": True}
-
-
-# ---------------------------------------------------------------------------
-# Pagos (tabla `pagos` — cobros de clientes y pagos a proveedores/gastos)
-# ---------------------------------------------------------------------------
-
-class PagoCreate(BaseModel):
-    tipo: str = Field(..., description="'entrada' (cobro) o 'salida' (pago)")
-    venta_id: Optional[str] = None
-    compra_id: Optional[str] = None
-    gasto_id: Optional[str] = None
-    monto: float = Field(..., gt=0)
-    metodo_pago: Optional[str] = "efectivo"
-    notas: Optional[str] = None
 
     @field_validator("tipo")
     @classmethod
     def tipo_valido(cls, v: str) -> str:
-        if v not in ("entrada", "salida"):
-            raise ValueError("tipo debe ser 'entrada' o 'salida'")
+        if v not in ("cliente", "proveedor"):
+            raise ValueError("tipo debe ser 'cliente' o 'proveedor'")
         return v
 
 
-class Pago(PagoCreate):
+class EntidadCreate(EntidadBase):
+    """Payload para crear entidad."""
+    # Campos específicos de clientes
+    tipo_tostado_preferido: Optional[str] = Field(None, max_length=30)
+    acidez_preferida: Optional[str] = Field(None, max_length=30)
+    notas_sabor: Optional[str] = None
+    precio_habitual_kg: Optional[float] = Field(None, ge=0)
+
+
+class Entidad(EntidadBase):
+    """Modelo completo de entidad."""
     id: str
-    fecha_pago: Optional[datetime] = None
+    tipo_tostado_preferido: Optional[str] = None
+    acidez_preferida: Optional[str] = None
+    notas_sabor: Optional[str] = None
+    precio_habitual_kg: Optional[float] = None
+    total_vendido_kg: float = 0
+    total_comprado_kg: float = 0
+    saldo_pendiente: float = 0
     created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
     model_config = {"from_attributes": True}
 
 
 # ---------------------------------------------------------------------------
-# Cierre de Mes (Mapeado a periodos_contables)
+# Inventario Snapshot
 # ---------------------------------------------------------------------------
 
-class CierreMesCreate(BaseModel):
-    mes: int = Field(..., ge=1, le=12)
-    anio: int = Field(..., ge=2020)
+class InventarioSnapshotBase(BaseModel):
+    """Base para inventario."""
+    tipo_producto: str = Field(..., description="verde o tostado")
+    nombre_producto: str = Field(..., max_length=200)
+    cantidad_kg: float = Field(default=0, ge=0)
+    cantidad_disponible_kg: float = Field(default=0, ge=0)
+    costo_kg: float = Field(default=0, ge=0)
+    costo_promedio_ponderado: float = Field(default=0, ge=0)
 
-    @field_validator("anio")
+    @field_validator("tipo_producto")
     @classmethod
-    def anio_razonable(cls, v: int) -> int:
-        if v > datetime.now().year + 1:
-            raise ValueError("El año no puede ser tan futuro.")
+    def tipo_valido(cls, v: str) -> str:
+        if v not in ("verde", "tostado"):
+            raise ValueError("tipo_producto debe ser 'verde' o 'tostado'")
         return v
 
 
-class CierreMes(CierreMesCreate):
+class InventarioSnapshotCreate(InventarioSnapshotBase):
+    """Payload para crear registro de inventario."""
+    # Atributos del café
+    tipo_tostado: Optional[str] = Field(None, max_length=30)  # Solo para tostado
+    tamano_grano: Optional[str] = Field(None, max_length=30)
+    origen: Optional[str] = Field(None, max_length=100)
+    variedad: Optional[str] = Field(None, max_length=100)
+    calidad: Optional[str] = Field(None, max_length=50)
+    etapa: Optional[str] = Field(None, max_length=30)  # Solo para verde: pergamino, verde
+    lote_id: Optional[str] = None
+
+
+class InventarioSnapshot(InventarioSnapshotBase):
+    """Modelo completo de inventario."""
     id: str
-    estado: str
-    total_ventas: float
-    total_compras: float
-    total_gastos: float
-    ganancia_neta: float
-    fecha_cierre: Optional[datetime] = None
+    tipo_tostado: Optional[str] = None
+    tamano_grano: Optional[str] = None
+    origen: Optional[str] = None
+    variedad: Optional[str] = None
+    calidad: Optional[str] = None
+    etapa: Optional[str] = None
+    lote_id: Optional[str] = None
     created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Lotes de Tostado
+# ---------------------------------------------------------------------------
+
+class LoteTostadoCreate(BaseModel):
+    """Payload para crear lote de tostado."""
+    tipo_tostado: str = Field(..., max_length=30, description="claro, medio, oscuro")
+    cantidad_usada_kg: float = Field(..., gt=0)
+    cantidad_resultante_kg: float = Field(..., gt=0)
+    tiempo_minutos: Optional[int] = Field(None, ge=0)
+    temperatura_celsius: Optional[int] = Field(None, ge=0)
+    origen_cafe_verde: Optional[str] = Field(None, max_length=100)
+    variedad_cafe_verde: Optional[str] = Field(None, max_length=100)
+
+
+class LoteTostado(LoteTostadoCreate):
+    """Modelo completo de lote de tostado."""
+    id: str
+    rendimiento_porcentaje: Optional[float] = None
+    fecha_tueste: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Finanzas Snapshot
+# ---------------------------------------------------------------------------
+
+class FinanzasSnapshotBase(BaseModel):
+    """Base para finanzas por período."""
+    mes: int = Field(..., ge=1, le=12)
+    anio: int = Field(..., ge=2020)
+    total_ventas: float = Field(default=0, ge=0)
+    total_compras: float = Field(default=0, ge=0)
+    total_gastos: float = Field(default=0, ge=0)
+    ganancia_neta: float = Field(default=0)
+    gastos_por_categoria: dict = Field(default_factory=dict)
+
+
+class FinanzasSnapshot(FinanzasSnapshotBase):
+    """Modelo completo de finanzas."""
+    id: str
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Log de Agente (auditoría)
+# ---------------------------------------------------------------------------
+
+class LogAgenteCreate(BaseModel):
+    """Payload para crear log de interacción."""
+    session_id: Optional[str] = Field(None, max_length=100)
+    mensaje_usuario: Optional[str] = None
+    respuesta_agente: Optional[str] = None
+    intencion_detectada: Optional[str] = Field(None, max_length=50)
+    herramientas_invocadas: list = Field(default_factory=list)
+    duracion_ms: Optional[int] = Field(None, ge=0)
+
+
+class LogAgente(LogAgenteCreate):
+    """Modelo completo de log."""
+    id: str
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+# ---------------------------------------------------------------------------
+# Config Agente
+# ---------------------------------------------------------------------------
+
+class ConfigAgente(BaseModel):
+    """Modelo de configuración del sistema."""
+    key: str = Field(..., max_length=100)
+    value: dict
+    descripcion: Optional[str] = None
+    updated_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 

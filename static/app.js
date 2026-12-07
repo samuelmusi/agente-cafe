@@ -1,7 +1,8 @@
 /**
- * static/app.js
- * Lógica del chat web — AgenteCafe v2.0
- * Comunicación con el backend FastAPI (/api/chat, /api/history).
+ * static/app.js v4.0
+ * Lógica del chat web — AgenteCafe
+ * Arquitectura Event-Sourcing pura con PostgreSQL triggers.
+ * Audio: Web Speech API (navegador nativo, gratis, sin API keys).
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9,13 +10,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Persistir sesión en localStorage para sobrevivir recargas */
-let sessionId = localStorage.getItem('cafe_session_id') || crypto.randomUUID();
-localStorage.setItem('cafe_session_id', sessionId);
+let sessionId = localStorage.getItem('cafe_session_id');
+// Regenerar si parece ser un evento_id (muy largo) o no existe
+if (!sessionId || sessionId.length > 50) {
+  sessionId = crypto.randomUUID();
+  localStorage.setItem('cafe_session_id', sessionId);
+}
 
-let isWaiting = false;   // Evitar múltiples envíos simultáneos
-let mediaRecorder = null;
-let audioChunks = [];
-let isRecording = false;
+let isWaiting = false;           // Evitar múltiples envíos simultáneos
+let recognition = null;          // Web Speech API Recognition
+let isRecognizing = false;       // Estado de reconocimiento de voz
+let pollingInterval = null;      // Intervalo de polling de eventos
+let lastEventCount = 0;          // Para detectar nuevos eventos
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REFERENCIAS AL DOM
@@ -39,145 +45,303 @@ const el = {
 document.addEventListener('DOMContentLoaded', () => {
   loadHistory();
   el.input.focus();
-  initAudioRecording();
+  initSpeechRecognition();
+  startEventPolling();
+});
+
+// Pausar polling cuando la pestaña no está visible (ahorra tokens y peticiones)
+let isTabVisible = !document.hidden;
+document.addEventListener('visibilitychange', () => {
+  isTabVisible = !document.hidden;
+  if (isTabVisible) {
+    // Al volver a la pestaña, reactivar polling rápido
+    restartPolling(3000);
+  } else {
+    // Al cambiar de pestaña, polls más lentos (ahorra recursos)
+    if (pollingInterval) {
+      clearInterval(pollingInterval);
+      pollingInterval = setInterval(pollEventStatus, 60000); // 60s cuando está oculta
+    }
+  }
+});
+
+// Pausar completamente el polling cuando la ventana pierde foco por mucho tiempo
+let inactivityTimer = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    // Después de 30s en pestaña oculta, pausar polling completamente
+    inactivityTimer = setTimeout(() => {
+      if (pollingInterval && document.hidden) {
+        clearInterval(pollingInterval);
+        pollingInterval = null;
+      }
+    }, 30000);
+  } else {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    if (!pollingInterval) {
+      startEventPolling();
+    }
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GRABACIÓN DE AUDIO
+// RECONOCIMIENTO DE VOZ — Web Speech API (Nativo, Gratis, Sin API Keys)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function initAudioRecording() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    console.warn('[Audio] MediaDevices API no disponible');
-    el.audioBtn.style.display = 'none';
+function initSpeechRecognition() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  
+  if (!SpeechRecognition) {
+    console.warn('[Speech] Web Speech API no soportada en este navegador');
+    if (el.audioBtn) {
+      el.audioBtn.style.display = 'none';
+    }
     return;
   }
 
-  // Mantener presionado para grabar
-  el.audioBtn.addEventListener('mousedown', startRecording);
-  el.audioBtn.addEventListener('touchstart', startRecording, { passive: true });
-  
-  document.addEventListener('mouseup', stopRecording);
-  document.addEventListener('touchend', stopRecording);
+  recognition = new SpeechRecognition();
+  recognition.continuous = false;  // Una sola frase/finalización
+  recognition.interimResults = true;
+  recognition.lang = 'es-ES';
+  recognition.maxAlternatives = 1;
 
-  // Prevenir que el botón de audio envíe el form
-  el.audioBtn.addEventListener('click', (e) => e.preventDefault());
+  let finalTranscript = '';
+  let interimTranscript = '';
+  let userClickedStop = false;  // Para saber si el usuario detuvo manualmente
+
+  recognition.onstart = () => {
+    isRecognizing = true;
+    userClickedStop = false;
+    updateAudioButtonUI('recording');
+    console.log('[Speech] Grabación iniciada');
+  };
+
+  recognition.onresult = (event) => {
+    interimTranscript = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const transcript = event.results[i][0].transcript;
+      if (event.results[i].isFinal) {
+        finalTranscript += transcript + ' ';
+      } else {
+        interimTranscript += transcript;
+      }
+    }
+    // Mostrar transcripción en tiempo real en el input
+    el.input.value = (finalTranscript + interimTranscript).trim();
+  };
+
+  recognition.onerror = (event) => {
+    console.error('[Speech] Error:', event.error);
+    if (event.error === 'no-speech') {
+      console.log('[Speech] No se detectó voz (silencio)');
+      // No mostrar mensaje - solo limpiar
+      isRecognizing = false;
+      updateAudioButtonUI('idle');
+      return;
+    }
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      addMessage('assistant', '🎙️ **Permiso de micrófono denegado**\n\nHabilita el micrófono en la configuración del navegador y recarga la página.');
+    }
+    if (event.error === 'audio-capture') {
+      addMessage('assistant', '🎙️ **No se puede acceder al micrófono**\n\nVerifica que el micrófono esté conectado y habilitado.');
+    }
+    isRecognizing = false;
+    updateAudioButtonUI('idle');
+  };
+
+  recognition.onend = () => {
+    console.log('[Speech] Grabación finalizada');
+    isRecognizing = false;
+    updateAudioButtonUI('idle');
+    
+    const transcript = finalTranscript.trim();
+    if (transcript) {
+      // Enviar automáticamente cuando termina con transcripción exitosa
+      addMessage('user', `🎙️ ${transcript}`);
+      sendMessage(transcript);
+    } else if (interimTranscript.trim()) {
+      // Si solo hay transcript interim, usarlo
+      const interim = interimTranscript.trim();
+      addMessage('user', `🎙️ ${interim}`);
+      sendMessage(interim);
+    }
+    // Si no hay nada, no mostrar error (silencio válido)
+    finalTranscript = '';
+    interimTranscript = '';
+  };
+
+  // CLICK para iniciar/detener (más confiable que hold)
+  if (el.audioBtn) {
+    el.audioBtn.addEventListener('click', toggleRecognition);
+    el.audioBtn.addEventListener('click', (e) => e.preventDefault());
+  }
 }
 
-async function startRecording(e) {
-  if (isWaiting || isRecording) return;
+function toggleRecognition(e) {
+  if (e) e.preventDefault();
   
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ 
-      audio: { 
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      } 
-    });
-    
-    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
-    audioChunks = [];
-    
-    mediaRecorder.ondataavailable = (event) => {
-      if (event.data.size > 0) audioChunks.push(event.data);
-    };
-    
-    mediaRecorder.onstop = async () => {
-      const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-      await sendAudio(audioBlob);
-      
-      // Detener todas las pistas
-      stream.getTracks().forEach(track => track.stop());
-    };
-    
-    mediaRecorder.start(100); // Cada 100ms
-    isRecording = true;
-    
-    // UI feedback
-    el.audioBtn.classList.add('recording');
-    el.audioBtn.innerHTML = `
+  if (isWaiting) return;
+  
+  if (!isRecognizing) {
+    // Iniciar grabación
+    finalTranscriptManual = '';
+    try {
+      recognition.start();
+      console.log('[Speech] Iniciando grabación por click...');
+    } catch (err) {
+      if (err.name === 'InvalidStateError' && isRecognizing) {
+        // Ya está grabando, detener
+        userClickedStopManual = true;
+        recognition.stop();
+      } else {
+        console.error('[Speech] Error al iniciar:', err);
+        addMessage('assistant', '❌ **Error de micrófono**\n\nNo pude acceder al micrófono. Verifica los permisos del navegador.');
+      }
+    }
+  } else {
+    // Detener grabación
+    userClickedStopManual = true;
+    try {
+      recognition.stop();
+    } catch (err) {
+      console.error('[Speech] Error al detener:', err);
+    }
+  }
+}
+
+// Mantener compatibilidad con start/stop para evitar errores
+function startRecognition(e) {
+  if (e) e.preventDefault();
+  toggleRecognition();
+}
+
+function stopRecognition(e) {
+  if (e) e.preventDefault();
+  if (isRecognizing) {
+    try {
+      recognition.stop();
+    } catch {}
+  }
+}
+
+function updateAudioButtonUI(state) {
+  const btn = el.audioBtn;
+  if (!btn) return;
+  
+  btn.classList.remove('recording', 'processing');
+  
+  if (state === 'recording') {
+    btn.classList.add('recording');
+    btn.innerHTML = `
       <svg class="w-5 h-5 animate-pulse" fill="currentColor" viewBox="0 0 24 24">
         <rect x="6" y="4" width="4" height="16" rx="2"/>
         <rect x="14" y="4" width="4" height="16" rx="2"/>
       </svg>
     `;
-    el.audioBtn.title = 'Suelta para enviar';
-    
-  } catch (err) {
-    console.error('[Audio] Error al iniciar grabación:', err);
-    addMessage('assistant', '❌ **Error de micrófono**\n\nNo pude acceder al micrófono. Verifica los permisos del navegador.');
+    btn.title = 'Grabando... Click para detener';
+  } else if (state === 'processing') {
+    btn.classList.add('processing');
+    btn.innerHTML = `
+      <svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"/>
+      </svg>
+    `;
+    btn.title = 'Procesando...';
+  } else {
+    btn.innerHTML = `
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+          d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
+      </svg>
+    `;
+    btn.title = 'Click para grabar audio';
   }
 }
 
-function stopRecording(e) {
-  if (!isRecording || !mediaRecorder) return;
-  
-  if (mediaRecorder.state !== 'inactive') {
-    mediaRecorder.stop();
-  }
-  
-  isRecording = false;
-  el.audioBtn.classList.remove('recording');
-  el.audioBtn.innerHTML = `
-    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
-        d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/>
-    </svg>
-  `;
-  el.audioBtn.title = 'Grabar audio (mantén presionado)';
+// ─────────────────────────────────────────────────────────────────────────────
+// POLLING DE EVENTOS (Estado de procesamiento en background)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function startEventPolling() {
+  // Polling cada 3 segundos
+  pollingInterval = setInterval(pollEventStatus, 3000);
 }
 
-async function sendAudio(audioBlob) {
-  if (isWaiting) return;
-  
-  setTyping(true);
+function stopEventPolling() {
+  if (pollingInterval) {
+    clearInterval(pollingInterval);
+    pollingInterval = null;
+  }
+}
+
+async function pollEventStatus() {
+  if (isWaiting) return; // No poll mientras esperamos respuesta de chat
   
   try {
-    const formData = new FormData();
-    formData.append('audio', audioBlob, 'recording.webm');
-    formData.append('session_id', sessionId);
-    
-    const response = await fetch('/api/transcribe', {
-      method: 'POST',
-      body: formData,
-    });
-    
+    const response = await fetch(`/api/events/${sessionId}/status`);
     if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 200)}`);
+      // Si hay error 500 o similar, aumentar el intervalo
+      if (response.status >= 500) {
+        console.warn('[Polling] Error 500, aumentamos intervalo');
+        restartPolling(10000); // 10s cuando hay errores
+      }
+      return;
     }
     
     const data = await response.json();
+    const eventos = data.eventos || [];
     
-    if (data.session_id && data.session_id !== sessionId) {
-      sessionId = data.session_id;
-      localStorage.setItem('cafe_session_id', sessionId);
+    // Detectar cambios en eventos
+    if (eventos.length !== lastEventCount) {
+      lastEventCount = eventos.length;
+      renderEventStatus(eventos);
     }
     
-    const transcript = data.text?.trim();
-    
-    if (transcript) {
-      // Mostrar lo que se transcribió como mensaje del usuario
-      addMessage('user', `🎙️ ${transcript}`);
-      // Enviar al chat automáticamente
-      await sendMessage(transcript);
+    // Si no hay eventos pendientes, polling más lento (5s)
+    // Si hay eventos pendientes, polling rápido (3s) para el primer lote
+    if (eventos.length === 0) {
+      restartPolling(5000);
     } else {
-      addMessage('assistant', '🎙️ No se detectó voz en el audio. Intenta hablar más cerca del micrófono.');
-      setTyping(false);
+      const hayPendientes = eventos.some(e => e.estado_procesamiento === 'pendiente' || e.estado_procesamiento === 'en_proceso');
+      if (!hayPendientes && eventos.every(e => e.estado_procesamiento === 'completo' || e.estado_procesamiento === 'error')) {
+        restartPolling(30000); // 30s si todo está resuelto
+      } else {
+        restartPolling(3000); // 3s si hay eventos pendientes
+      }
     }
-    
-    setStatus(true);
-    
-  } catch (error) {
-    console.error('[Audio] Error:', error);
-    setStatus(false);
-    addMessage('assistant',
-      '❌ **Error al procesar audio**\n\n' +
-      `*${error.message}*`
-    );
-    setTyping(false);
-    el.input.focus();
+  } catch (err) {
+    console.warn('[Polling] Error:', err);
+    restartPolling(10000); // 10s después de error
+  }
+}
+
+function restartPolling(intervalMs) {
+  if (pollingInterval) {
+    clearInterval(pollingInterval);
+    pollingInterval = setInterval(pollEventStatus, intervalMs);
+  }
+}
+
+function renderEventStatus(eventos) {
+  // Mostrar estado del último evento en la UI (toast o indicador)
+  const ultimo = eventos[0];
+  if (!ultimo) return;
+  
+  const statusMap = {
+    'pendiente': '📝 Registrado, esperando procesamiento...',
+    'en_proceso': '⚙️ Procesando por trigger...',
+    'completo': '✅ Completado y guardado en base de datos',
+    'error': '❌ Error en el procesamiento',
+  };
+  
+  const mensaje = statusMap[ultimo.estado_procesamiento] || `Estado: ${ultimo.estado_procesamiento}`;
+  
+  // Actualizar último mensaje del asistente si es de estado
+  const burbujas = el.messages.querySelectorAll('.msg-content');
+  const ultimaBurbuja = burbujas[burbujas.length - 1];
+  if (ultimaBurbuja && ultimaBurbuja.textContent.includes('Procesando') || ultimaBurbuja.textContent.includes('Registrado')) {
+    ultimaBurbuja.innerHTML = formatMarkdown(mensaje);
   }
 }
 
@@ -197,11 +361,9 @@ function addMessage(role, text, intentLabel) {
   const wrapper = document.createElement('div');
   wrapper.className = `flex ${isUser ? 'justify-end' : 'justify-start'} animate-fade-up`;
 
-  // Contenedor del mensaje + meta
   const col = document.createElement('div');
   col.className = `flex flex-col ${isUser ? 'items-end' : 'items-start'} max-w-[82%] gap-1`;
 
-  // Burbuja
   const bubble = document.createElement('div');
   bubble.className = `msg-content rounded-2xl px-4 py-3 text-sm shadow-sm leading-relaxed ${
     isUser
@@ -213,7 +375,7 @@ function addMessage(role, text, intentLabel) {
   col.appendChild(bubble);
 
   // Chip de intención (solo agente)
-  if (!isUser && intentLabel && intentLabel !== 'DESCONOCIDO') {
+  if (!isUser && intentLabel && intentLabel !== 'DESCONOCIDO' && intentLabel !== 'PROCESANDO') {
     const chip = document.createElement('span');
     chip.className = 'intent-chip bg-cafe-100 text-cafe-600';
     chip.textContent = intentionLabel(intentLabel);
@@ -225,29 +387,19 @@ function addMessage(role, text, intentLabel) {
   scrollToBottom();
 }
 
-/**
- * Formatea markdown básico a HTML seguro.
- */
 function formatMarkdown(text) {
   return text
-    // Negritas
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    // Cursivas
     .replace(/\*(.*?)\*/g, '<em>$1</em>')
-    // Backticks
     .replace(/`([^`]+)`/g, '<code class="bg-black/10 px-1 rounded text-xs font-mono">$1</code>')
-    // Saltos de línea
     .replace(/\n/g, '<br>');
 }
 
-/**
- * Mapea intención a etiqueta legible.
- */
 function intentionLabel(intent) {
   const map = {
     VENTA: '💰 Venta', COMPRA: '📥 Compra', INVENTARIO: '📦 Inventario',
     CLIENTE: '👥 Cliente', GASTO: '💸 Gasto', REPORTE: '📊 Reporte',
-    CIERRE: '🔒 Cierre', SALUDO: '👋 Saludo',
+    CIERRE: '🔒 Cierre', SALUDO: '👋 Saludo', PROCESANDO: '⚙️ Procesando',
   };
   return map[intent] || intent;
 }
@@ -272,7 +424,7 @@ function setStatus(online) {
     online ? 'bg-emerald-400 animate-pulse-slow' : 'bg-red-400'
   }`;
   el.statusText.textContent = online
-    ? 'Conectado • Groq Llama 3.1'
+    ? 'Conectado • NVIDIA Nemotron 3 Ultra'
     : 'Sin conexión — reintentando...';
 }
 
@@ -319,6 +471,9 @@ async function sendMessage(text) {
 
     addMessage('assistant', data.respuesta, data.intencion);
     setStatus(true);
+
+    // Reiniciar polling para detectar completado
+    lastEventCount = 0;
 
   } catch (error) {
     console.error('[AgenteCafe] Error:', error);
@@ -367,15 +522,15 @@ async function loadHistory() {
 function showWelcome() {
   el.messages.innerHTML = '';
   addMessage('assistant',
-    '☕ **¡Hola! Soy CaféBot**, tu asistente administrativo inteligente.\n\n' +
+    '☕ **¡Hola! Soy CaféBot**, tu asistente administrativo inteligente v4.0.\n\n' +
     'Puedo ayudarte con todo lo de tu tostadora:\n\n' +
     '📦 **Inventario** — "¿Cuánto stock de café hay?"\n' +
     '💰 **Ventas** — "Vendí 50kg a Jesús a $18/kg"\n' +
     '📥 **Compras** — "Compré 100kg de café verde a $12"\n' +
     '💸 **Gastos** — "Gasté $80 en empaques"\n' +
     '👥 **Clientes** — "¿Cuánto me debe Carlos?"\n' +
-    '📊 **Reportes** — "Reporte de junio 2026"\n' +
-    '🔒 **Cierre de mes** — "Cierra el mes de julio"\n\n' +
+    '� **Historial** — "¿Qué hice hoy?"\n' +
+    '🎙️ **Audio**: Click en el botón 🎙️ para grabar.\n\n' +
     '*Todos los datos vienen de tu base de datos real. No invento información.*'
   );
 }
@@ -429,10 +584,17 @@ document.addEventListener('keydown', (e) => {
 
 // Auto-resize placeholder en móvil
 el.input.addEventListener('input', () => {
-  // Limitar visualmente si es muy largo
   if (el.input.value.length > 3900) {
     el.input.style.borderColor = '#f59e0b';
   } else {
     el.input.style.borderColor = '';
+  }
+});
+
+// Cleanup al cerrar página
+window.addEventListener('beforeunload', () => {
+  stopEventPolling();
+  if (recognition) {
+    try { recognition.stop(); } catch {}
   }
 });

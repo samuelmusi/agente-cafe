@@ -1,10 +1,10 @@
 """
-main.py
-Punto de entrada FastAPI — AgenteCafe Web App v2.0
-Sirve la API del agente + Frontend estático integrado.
-Sin WPPConnect. Sin WhatsApp. Todo por navegador.
+main.py v4.0
+Punto de entrada FastAPI — AgenteCafe Web App
+Arquitectura Event-Sourcing pura con PostgreSQL triggers.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -17,15 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from config.settings import settings
 from database.supabase_client import init_supabase
 
-# ── Routers del agente existentes (CRUD API) ────────────────────────────────
-from actions.inventario import router as inventario_router
-from actions.ventas import router as ventas_router
-from actions.compras import router as compras_router
-from actions.contabilidad import router as contabilidad_router
-from actions.clientes import router as clientes_router
-from actions.cierre_mes import router as cierre_router
-
-# ── Nuevo: Router del chat web ──────────────────────────────────────────────
+# ── Router del chat web ──────────────────────────────────────────────
 from web.chat import router as chat_router
 
 # ---------------------------------------------------------------------------
@@ -45,7 +37,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Inicializa recursos al arrancar y los libera al apagar."""
-    logger.info("🚀 Iniciando %s v2.0 (Web App)...", settings.app_name)
+    logger.info("🚀 Iniciando %s v4.0 (Event-Sourcing puro)...", settings.app_name)
     try:
         init_supabase()
         logger.info("✅ Conexión a Supabase establecida.")
@@ -55,6 +47,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("🌐 Interfaz web disponible en http://0.0.0.0:8000")
     yield
+    
     logger.info("🛑 Apagando %s.", settings.app_name)
 
 
@@ -67,7 +60,7 @@ app = FastAPI(
         "Agente administrativo IA para tostadora de café. "
         "Interfaz web integrada + API REST completa."
     ),
-    version="2.0.0",
+    version="4.0.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -76,29 +69,22 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 # Middlewares
 # ---------------------------------------------------------------------------
-# En producción, se recomienda definir CORS_ORIGINS explícitamente.
-# Si está vacío, se permite cualquier origen (modo desarrollo).
-_cors_origins = settings.cors_origins or ["*"]
+# CORS: en producción define CORS_ORIGINS explícitamente. Si está vacío:
+#   - en DEBUG se permite cualquier origen (sin credentials).
+#   - en producción se limita al origen local por defecto.
+_cors_origins = settings.cors_origins or (["*"] if settings.debug else ["http://localhost:8000"])
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials=True,
+    allow_credentials=("*" not in _cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # ---------------------------------------------------------------------------
-# Routers de la API REST (CRUD existente — se mantienen para integración)
+# Router del chat web (/api/chat, /api/history) ───────────────────────────
 # ---------------------------------------------------------------------------
-app.include_router(inventario_router, prefix="", tags=["Inventario"])
-app.include_router(ventas_router, prefix="", tags=["Ventas"])
-app.include_router(compras_router, prefix="", tags=["Compras"])
-app.include_router(contabilidad_router, prefix="", tags=["Contabilidad"])
-app.include_router(clientes_router, prefix="", tags=["Clientes"])
-app.include_router(cierre_router, prefix="", tags=["Cierre de Mes"])
-
-# ── Nuevo: Router del chat web (/api/chat, /api/history) ───────────────────
 app.include_router(chat_router)
 
 # ── Archivos estáticos (JS, CSS, imágenes) ─────────────────────────────────
@@ -120,7 +106,7 @@ async def health_check():
     return {
         "status": "ok",
         "service": settings.app_name,
-        "version": "2.0.0",
+        "version": "4.0.0",
         "timestamp": datetime.utcnow().isoformat(),
         "debug": settings.debug,
     }

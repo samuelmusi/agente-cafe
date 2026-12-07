@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     # ── Auth ─────────────────────────────────────────────────
     agent_api_key: str = Field(default="")
 
+    # ── NVIDIA Nemotron ──────────────────────────────────────
+    nvidia_api_key: str = Field(default="")
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -1,22 +1,14 @@
-# AgenteCafe — Asistente Administrativo IA para Tostadora de Café
+# AgenteCafe — Asistente Administrativo IA para Tostadora de Café (v4.0)
 
-> **Agente conversacional inteligente** que gestiona inventario, ventas, compras, gastos, clientes y reportes de una tostadora de café artesanal usando lenguaje natural. Conectado directamente a Supabase (PostgreSQL) y potenciado por Groq Llama 3.3 70B.
+> **Agente conversacional inteligente** que gestiona inventario, ventas, compras, gastos, clientes y reportes de una tostadora de café artesanal usando lenguaje natural. Conectado directamente a Supabase (PostgreSQL) y potenciado por **NVIDIA Nemotron 3 Ultra** (OpenAI-compatible) con **Groq Llama 3.3 70B** como fallback.
 
----
+## 🎯 Arquitectura Event-Sourcing Pura
 
-## 🎯 ¿Qué hace?
-
-| Área | Capacidad |
-|------|-----------|
-| **Inventario** | Stock café tostado/verde, trazabilidad lotes, catálogos (tostado, grano, presentación) |
-| **Ventas** | Registrar venta, validar stock, descuento automático, estados (pendiente/parcial/pagada) |
-| **Compras** | Registrar compra café verde (pergamino/verde), proveedores, calidades, variedades, orígenes |
-| **Gastos** | Gastos operativos con categorías, recurrentes/no recurrentes |
-| **Clientes** | CRUD completo: ficha técnica, preferencias sensoriales, crédito, deuda |
-| **Proveedores** | CRUD: contacto, teléfono, email, país, región, certificaciones |
-| **Pagos** | Cobros a clientes (entrada) y pagos a proveedores (salida), actualiza estados |
-| **Reportes** | Contables mensuales: ingresos, compras, gastos, utilidad neta |
-| **Cierre Mes** | Cierre contable definitivo con resumen enriquecido |
+**v4.0 introduce una arquitectura event-sourcing pura:**
+- El agente **SOLO inserta eventos** en `eventos_negocio`
+- **PostgreSQL triggers** procesan eventos asíncronamente y actualizan snapshots
+- Eliminadas todas las escrituras directas a snapshots desde el agente
+- Consistencia garantizada por la base de datos
 
 ---
 
@@ -26,23 +18,20 @@ El agente **entiende lenguaje coloquial** y extrae los datos necesarios:
 
 ```
 Usuario: "Vendí 50kg de café tostado medio a Jesús a $18/kg en efectivo"
-→ Agente: Valida cliente, busca producto, pide confirmación, registra venta
+→ Agente: Registra evento 'venta' → Trigger procesa → Snapshots actualizados
 
 Usuario: "Compré 100kg café verde pergamino especialidad arábica de Loja a $12/kg"
-→ Agente: Si proveedor no existe, guía para registrarlo, luego registra compra
+→ Agente: Registra evento 'compra' → Trigger procesa → Inventario actualizado
 
-Usuario: "Gasté $80 en bolsas trilaminadas"
-→ Agente: Pide categoría (ej: Empaque), confirma, registra gasto
-
-Usuario: "¿Cuánto me debe Carlos?"
-→ Agente: Ejecuta consultar_deuda_cliente, muestra total + detalle ventas pendientes
+Usuario: "¿Qué hice hoy?"
+→ Agente: Consulta resumen del día → Muestra ventas, compras, gastos
 ```
 
-**Audio**: Mantén presionado 🎙️ en el chat web → habla → suelta → se transcribe (Groq Whisper) y procesa.
+**Audio**: Click en 🎙️ en el chat web → habla → se transcribe (Web Speech API nativo) y procesa.
 
 ---
 
-## 🏗️ Arquitectura
+## 🏗️ Arquitectura v4.0
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -54,85 +43,74 @@ Usuario: "¿Cuánto me debe Carlos?"
 ┌─────────────────────────────────────────────────────────────────┐
 │                    FASTAPI (main.py)                             │
 │  • /api/chat       → Chat IA con estado de sesión                │
-│  • /api/transcribe → Audio → Texto (Groq Whisper)                │
 │  • /api/history    → Historial conversación                      │
-│  • /static/*       → Frontend (index.html + app.js)              │
-│  • /docs           → Swagger REST (actions/)                     │
+│  • /api/events/{session_id}/status → Polling estado eventos      │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
-         ┌─────────────────┼─────────────────┐
-         ▼                 ▼                 ▼
-┌────────────────┐ ┌───────────────┐ ┌──────────────────┐
-│   AGENTE IA    │ │  BASE DATOS   │ │   CACHÉ SESIONES │
-│  (agent/)      │ │  (Supabase)   │ │   (memoria)      │
-│                │ │               │ │                  │
-│ • classifier   │ │ • clientes    │ │ • messages[]     │
-│ • intent_help  │ │ • ventas      │ │ • pending_reg    │
-│ • llm (Groq)   │ │ • compras     │ │                  │
-│ • tools (17)   │ │ • gastos      │ │                  │
-│ • parser       │ │ • inventario  │ │                  │
-└────────────────┘ └───────────────┘ └──────────────────┘
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    AGENTE IA (agent/)                            │
+│  • classifier    → Clasifica intención (keywords)                 │
+│  • intent_help  → Fuerza tools de lectura                       │
+│  • llm (NVIDIA)  → Genera respuesta o llama tool                 │
+│  • tools (5)     → registrar_evento, consultar_*                  │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    SUPABASE (PostgreSQL)                          │
+│  • eventos_negocio     → Eventos crudos (INSERT only)           │
+│  • entidades           → Clientes, proveedores                    │
+│  • inventario_snapshot → Stock actual (auto por triggers)        │
+│  • finanzas_snapshot   → Contabilidad mensual (auto)             │
+│  • lotes_tostado       → Trazabilidad producción                 │
+│  • PostgreSQL Triggers → Procesan eventos asíncronamente       │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 📁 Estructura del Proyecto
+## 🧠 Flujo del Agente
 
-```
-agente-cafe/
-├── .env                      # Credenciales (NO subir a Git)
-├── .gitignore
-├── .dockerignore
-├── requirements.txt          # Dependencias Python 3.11+
-├── Dockerfile                # Para Railway / Docker
-├── supabase_schema.sql       # SQL para crear tablas en Supabase
-├── main.py                   # Punto de entrada FastAPI v2.0
-│
-├── config/                   # Configuración central
-│   ├── settings.py           # Carga .env, valida claves
-│   └── system_prompt.py      # Prompt del agente (personalidad, reglas, tools)
-│
-├── agent/                    # Cerebro IA
-│   ├── classifier.py         # Clasificador intención (keywords → Intencion enum)
-│   ├── intent_helpers.py     # es_registro, es_consulta, forced_tool (anti-alucinación)
-│   ├── llm.py                # Capa Groq: generate_text, tool definitions, mapping
-│   ├── parser.py             # Extrae entidades: mes, año, montos, nombres
-│   ├── tools.py              # 17 tools CRUD (registrar_venta, registrar_compra, ...)
-│   └── __init__.py
-│
-├── database/                 # Capa datos Supabase
-│   ├── models.py             # Modelos Pydantic v2 (Cliente, Proveedor, Venta, Compra, Gasto...)
-│   ├── queries.py            # CRUD síncrono: crear_cliente, buscar_proveedor, crear_venta...
-│   ├── schema_info.py        # Esquema real tablas + catálogos en vivo (anti-alucinación)
-│   ├── supabase_client.py    # Cliente Supabase singleton
-│   ├── seed_catalogos.py     # Sembrado idempotente catálogos
-│   └── test_writes.py        # Test escrituras BD
-│
-├── actions/                  # Routers REST clásicos (expone /docs)
-│   ├── clientes.py
-│   ├── ventas.py
-│   ├── compras.py
-│   ├── inventario.py
-│   ├── contabilidad.py
-│   ├── cierre_mes.py
-│   └── __init__.py
-│
-├── web/                      # Chat IA Web
-│   ├── chat.py               # /api/chat, /api/transcribe, /api/history
-│   └── __init__.py
-│
-├── utils/                    # Helpers puros
-│   ├── helpers.py            # formato_usd, nombre_mes, formato_fecha
-│   └── __init__.py
-│
-└── static/                   # Frontend estático
-    ├── index.html            # UI: header, sidebar acciones, mensajes, input + audio
-    └── app.js                # Lógica: historial, audio recording, markdown básico, quick actions
-```
+1. **Clasifica intención** → `classifier.py` (keywords, rápido, sin LLM)
+2. **Contexto** → `chat.py` → Indica qué tool usar según intención
+3. **NVIDIA Nemotron** → `llm.py` → genera respuesta o **llama tool**
+4. **Tools forzadas** → `intent_helpers.py` obliga consultas directas (anti-alucinación)
+5. **Ejecución** → `tools.py` → `queries.py` → **INSERT en eventos_negocio**
+6. **PostgreSQL Triggers** → Procesan evento → Actualizan snapshots
+7. **Respuesta** → Datos reales, nunca inventados
 
 ---
 
+## 🛠️ Herramientas del Agente (5 Tools)
 
+| Tool | Descripción |
+|------|-------------|
+| `registrar_evento` | Registra CUALQUIER evento (venta, compra, tostado, gasto, pago, cliente_nuevo, proveedor_nuevo, merma, ajuste_inventario, consulta) |
+| `consultar_inventario` | Stock actual café tostado y café verde |
+| `consultar_historial` | Eventos de la sesión actual |
+| `consultar_entidades` | Clientes o proveedores registrados |
+| `consultar_resumen_hoy` | Resumen de eventos del día (ventas, compras, gastos) |
+
+**El LLM decide QUÉ evento crear**. Los triggers PostgreSQL hacen el resto.
+
+---
+
+## 🌐 Endpoints Principales
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| `GET` | `/` | UI Chat Web |
+| `POST` | `/api/chat` | Enviar mensaje al agente |
+| `GET` | `/api/history/{session_id}` | Historial conversación |
+| `DELETE` | `/api/history/{session_id}` | Limpiar sesión |
+| `GET` | `/api/events/{session_id}/status` | Estado eventos de sesión (polling) |
+| `GET` | `/api/events/history` | Historial completo eventos (auditoría) |
+| `PATCH` | `/api/events/{evento_id}/data` | Corregir datos evento fallido |
+| `POST` | `/api/events/{evento_id}/retry` | Reintentar procesamiento fallido |
+| `GET` | `/health` | Health check |
+
+---
 
 ## 🚀 Ejecución
 
@@ -162,140 +140,61 @@ docker run -p 8000:8000 --env-file .env agente-cafe
 
 ---
 
-## 🧠 Flujo del Agente (Anti-Alucinación)
-
-1. **Clasifica intención** → `classifier.py` (keywords, rápido, sin LLM)
-2. **Contexto esquema** → `chat.py` + `schema_info.py` → SOLO estructura tablas, catálogos reales
-3. **Groq LLM** → `llm.py` → genera respuesta o **llama tool**
-4. **Tools forzadas** → `intent_helpers.py` obliga `consultar_inventario`, `listar_clientes`, etc. para consultas
-5. **Ejecución real** → `tools.py` → `queries.py` → Supabase
-6. **Respuesta** → Datos reales, nunca inventados
-
-**Reglas críticas en `system_prompt.py`:**
-- ❌ NUNCA inventar clientes, stock, precios, deudas
-- ✅ SIEMPRE usar tools para consultas
-- ✅ Antes de escribir: pedir confirmación ("sí, registrar")
-- ✅ Soft-delete only (activo=false)
-
----
-
-## 🛠️ Endpoints Principales
-
-| Método | Ruta | Descripción |
-|--------|------|-------------|
-| `GET` | `/` | UI Chat Web |
-| `POST` | `/api/chat` | Enviar mensaje al agente |
-| `POST` | `/api/transcribe` | Audio → Texto (multipart/form-data) |
-| `GET` | `/api/history/{session_id}` | Historial conversación |
-| `DELETE` | `/api/history/{session_id}` | Limpiar sesión |
-| `GET` | `/docs` | Swagger REST (actions/) |
-| `GET` | `/health` | Health check |
-
-**Chat Request:**
-```json
-{ "mensaje": "Vendí 50kg café medio a Carlos a $18", "session_id": "opcional" }
-```
-
-**Chat Response:**
-```json
-{
-  "respuesta": "✅ Venta registrada...",
-  "session_id": "uuid",
-  "intencion": "VENTA",
-  "timestamp": "2026-07-1507-14T22:30:00Z"
-}
-```
-
----
-
-## 📋 Tools Disponibles (17)
-
-| Tool | Parámetros clave | Descripción |
-|------|------------------|-------------|
-| `registrar_venta` | cliente, café, kg, precio, método, confirmar | Venta café tostado, descuenta stock |
-| `registrar_compra` | proveedor, etapa, calidad, variedad, origen, kg, precio, confirmar | Compra café verde, incrementa stock |
-| `registrar_gasto` | monto, descripción, categoría, recurrente, frecuencia, confirmar | Gasto operativo |
-| `registrar_cliente` | nombre, teléfono, email, dirección, preferencias, crédito, confirmar | CRUD cliente |
-| `registrar_proveedor` | nombre, contacto, teléfono, email, país, región, certif., confirmar | CRUD proveedor |
-| `editar_cliente` | nombre_búsqueda, campos a actualizar | Actualiza ficha cliente |
-| `eliminar_cliente` | nombre_búsqueda | Soft-delete (activo=false) |
-| `consultar_inventario` | — | Stock café tostado + verde |
-| `listar_clientes` | — | Clientes activos + deuda |
-| `buscar_cliente` | nombre | Ficha completa + deuda |
-| `consultar_deuda_cliente` | nombre | Detalle ventas pendientes |
-| `listar_ventas` | mes?, año? | Ventas período |
-| `listar_proveedores` | — | Proveedores activos |
-| `registrar_pago` | tipo(entrada/salida), monto, cliente/proveedor, venta?, método | Cobro o pago |
-| `consultar_reporte` | mes, año | Reporte contable mensual |
-| `cerrar_mes` | mes, año | Cierre contable definitivo |
-| `consultar_esquema_tabla` | tabla | Estructura real + catálogos (anti-alucinación) |
-
----
-
 ## 🗄️ Esquema BD (Supabase)
 
-Tablas principales:
-- `clientes` — ficha + preferencias sensoriales + crédito
-- `proveedores` — contacto + país/región + certificaciones
-- `cafe_tostado` — inventario listo para venta (lote, categoría, tostado, grano, stock, costo)
-- `cafe_verde` — materia prima (proveedor, etapa, calidad, variedad, origen, stock, precio)
-- `ventas` + `ventas_detalle` — cabecera + líneas (café, kg, precio)
-- `compras` + `compras_detalle` — cabecera + líneas (café verde, kg, precio)
-- `gastos` — categoría, monto, recurrencia
-- `pagos` — tipo entrada/salida, referencia venta/compra
-- `periodos_contables` — cierres mensuales
-- Catálogos: `tipos_tostado`, `tamanos_grano`, `tipos_presentacion`, `categorias_tostado`, `tipos_gasto`, `categorias_gasto`
+### Tablas Principales:
+- `eventos_negocio` — Eventos crudos (INSERT only, triggers procesan)
+- `entidades` — Clientes, proveedores
+- `lotes_tostado` — Trazabilidad producción
+- `inventario_snapshot` — Stock actual (auto-actualizado por triggers)
+- `finanzas_snapshot` — Contabilidad mensual (auto)
+- `log_agente` — Auditoría
+- `config_agente` — Configuración del agente
+
+### Funciones RPC:
+- `get_daily_summary()` — Resumen de eventos del día
 
 ---
 
 ## 💡 Ejemplos de Uso
 
-### Registrar venta completa
+### Registrar venta
 ```
-Usuario: "Quiero registrar una venta"
-Agente: 📝 Pide cliente, café, kg, precio, método → Usuario da datos → Confirma → ✅
-```
-
-### Registrar compra con proveedor nuevo
-```
-Usuario: "Compré 200kg café verde pergamino especialidad bourbon de Finca El Paraíso a $11/kg"
-Agente: ⚠️ Proveedor no existe → "Registrar proveedor Finca El Paraíso..." → Usuario confirma → ✅
+Usuario: "Vendí 50kg café tostado medio a Jesús a $18/kg en efectivo"
+→ Agente: Registra evento 'venta' → Trigger actualiza inventario y finanzas
 ```
 
-### Consulta inventario
+### Consultar inventario
 ```
 Usuario: "¿Qué stock tengo?"
-Agente: 📦 Ejecuta consultar_inventario → Muestra tostado + verde con kg, costos, precios
+→ Agente: 📦 Ejecuta consultar_inventario → Muestra tostado + verde
 ```
 
-### Reporte mensual
+### Historial del día
 ```
-Usuario: "Reporte de julio 2026"
-Agente: 📊 Ejecuta consultar_reporte(7, 2026) → Ingresos, compras, gastos, utilidad
+Usuario: "¿Qué hice hoy?"
+→ Agente: � Ejecuta consultar_resumen_hoy → Muestra ventas, compras, gastos
 ```
-
-
-
-## 📄 Licencia
-
-MIT — Libre para uso comercial y personal.
-
-
-## 👨‍💻 Para Desarrolladores
-
-### Agregar nuevo tool
-1. `agent/tools.py` → función `registrar_xxx(...)`
-2. `agent/llm.py` → `_get_tool_mapping()` + `_get_tool_definitions()`
-3. `agent/tools.py` → `_WRITE_TOOLS.add("registrar_xxx")`
-4. `config/system_prompt.py` → Documentar en CAPACIDADES
-
-### Agregar tabla a BD
-1. `supabase_schema.sql` → CREATE TABLE
-2. `database/models.py` → Modelos Pydantic
-3. `database/queries.py` → CRUD functions
-4. `database/schema_info.py` → `TABLAS["nueva"]` + `INTENCION_TABLA`
-5. `config/system_prompt.py` → Estructura tabla
 
 ---
 
-**Desarrollado con:** FastAPI + Groq Llama 3.3 70B + Supabase (PostgreSQL) + Tailwind CSS
+## 📄 Licencia
+MIT — Libre para uso comercial y personal.
+
+---
+
+## 📊 Estado Actual (v4.0)
+
+| Componente | Estado |
+|------------|--------|
+| BD Supabase (v4.0) | ✅ Schema event-sourcing |
+| Agent core (5 tools) | ✅ Event-sourcing puro |
+| System prompt v4.0 | ✅ Actualizado |
+| PostgreSQL triggers | ✅ Implementados |
+| Frontend Web | ✅ Funcional |
+
+---
+
+**Desarrollado con:** FastAPI + NVIDIA Nemotron 3 Ultra + Supabase (PostgreSQL) + Tailwind CSS
+
+**Licencia:** MIT — Libre para uso comercial y personal.

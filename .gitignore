@@ -11,3 +11,7 @@ build/
 .pytest_cache/
 *.log
 tmp/
+.mimocode/
+.qodo/
+*.out.log
+*.err.log

@@ -1,751 +1,308 @@
 """
-database/queries.py
-Funciones CRUD adaptadas a la base de datos de café en Supabase.
-Todas las operaciones son síncronas (supabase-py usa httpx síncrono).
+database/queries.py v4.0
+Funciones CRUD sobre el esquema event-sourcing real.
 
-Correcciones aplicadas:
-  - Imports corregidos (DetalleCompraCreate / DetalleVentaCreate)
-  - buscar_clientes / listar_clientes filtran activo=true
-  - crear_venta registra en salidas_cafe_tostado (trazabilidad)
-  - crear_compra registra en entradas_cafe_verde (trazabilidad)
-  - Campo "notas" unificado (eliminado "notes" inglés)
-  - Nuevas funciones: actualizar_cliente, listar_proveedores,
-    registrar_pago, listar_deudas_cliente, listar_ventas_cliente
+Tablas: eventos_negocio, entidades, inventario_snapshot, lotes_tostado,
+        finanzas_snapshot, log_agente, config_agente
 """
 
 from __future__ import annotations
 
 import logging
+import time
 import uuid
-from datetime import date, datetime
-from typing import Any, Optional
+from datetime import datetime, timezone
+from typing import Optional
+
+import httpx
+from postgrest.exceptions import APIError
 
 from database.supabase_client import get_client
-from database.models import (
-    ClienteCreate,
-    ClienteUpdate,
-    CompraCreate,
-    DetalleCompraCreate,
-    DetalleVentaCreate,
-    GastoCreate,
-    PagoCreate,
-    ProveedorCreate,
-    VentaCreate,
-    CierreMesCreate,
-)
+from database.models import EventoNegocioCreate
+from utils.helpers import asegurar_uuid
 
 logger = logging.getLogger(__name__)
 
+# Errores transitorios de red/HTTP que se pueden reintentar
+# (p. ej. httpx.RemoteProtocolError: ConnectionTerminated, HTTP/2 que se cae).
+_RETRYABLE_ERRORS = (
+    httpx.TransportError,
+    httpx.RemoteProtocolError,
+    httpx.ConnectError,
+    httpx.ReadTimeout,
+)
 
-# ===========================================================================
-# CLIENTES
-# ===========================================================================
 
-def crear_cliente(datos: ClienteCreate) -> dict:
-    """Inserta un nuevo cliente y devuelve el registro creado."""
+def _ejecutar_con_reintentos(fn, intentos: int = 3, pausa: float = 0.6):
+    """Ejecuta una consulta reintentando ante errores de red/HTTP intermitentes."""
+    ultimo_error = None
+    for i in range(intentos):
+        try:
+            return fn()
+        except _RETRYABLE_ERRORS as exc:
+            ultimo_error = exc
+            logger.warning(
+                "Error de conexión con Supabase (intento %s/%s): %s",
+                i + 1, intentos, exc,
+            )
+            if i < intentos - 1:
+                time.sleep(pausa * (i + 1))
+    raise ultimo_error
+
+
+# ---------------------------------------------------------------------------
+# Eventos de Negocio (eventos_negocio)
+# ---------------------------------------------------------------------------
+
+def insertar_evento(datos: EventoNegocioCreate) -> dict:
+    """
+    Inserta un evento en eventos_negocio.
+    El trigger de PostgreSQL procesa automáticamente el evento.
+    
+    Args:
+        datos: EventoNegocioCreate con tipo_evento, payload_json, session_id
+        
+    Returns:
+        dict con el evento insertado o {} si falla
+    """
     db = get_client()
     payload = {
         "id": str(uuid.uuid4()),
-        **datos.model_dump(exclude_none=True),
+        "tipo_evento": datos.tipo_evento,
+        "payload_json": datos.payload_json or {},
+        "mensaje_original_usuario": datos.mensaje_original_usuario,
+        "session_id": asegurar_uuid(datos.session_id) if datos.session_id else None,
+        "estado_procesamiento": "pendiente",
     }
-    resp = db.table("clientes").insert(payload).execute()
-    return resp.data[0]
+
+    def _insertar():
+        return db.table("eventos_negocio").insert(payload).execute()
+
+    try:
+        resp = _ejecutar_con_reintentos(_insertar)
+        logger.info("Evento insertado: %s - %s", payload["id"], datos.tipo_evento)
+        return resp.data[0] if resp.data else {}
+    except APIError as exc:
+        # Si el primer intento SÍ se insertó pero la conexión se cayó al responder,
+        # el reintento viola la PK. Recuperar el evento existente en vez de fallar.
+        if "duplicate key" in str(exc).lower():
+            logger.warning("Evento duplicado tras reintento; recuperando %s", payload["id"])
+            return obtener_evento(payload["id"]) or {}
+        raise
+    except Exception as exc:
+        logger.error("Error insertando evento en eventos_negocio: %s", exc, exc_info=True)
+        raise
 
 
-def buscar_clientes(nombre: str) -> list[dict]:
-    """Busca clientes ACTIVOS cuyo nombre contenga el texto (case-insensitive)."""
+def obtener_evento(evento_id: str) -> dict | None:
+    """Obtiene un evento por su ID."""
     db = get_client()
-    resp = (
-        db.table("clientes")
-        .select("*")
-        .ilike("nombre", f"%{nombre}%")
-        .eq("activo", True)
-        .execute()
-    )
-    return resp.data
 
+    def _consultar():
+        return db.table("eventos_negocio").select("*").eq("id", evento_id).execute()
 
-def obtener_cliente_por_id(cliente_id: str) -> Optional[dict]:
-    """Devuelve un cliente por su UUID o None si no existe."""
-    db = get_client()
-    resp = db.table("clientes").select("*").eq("id", cliente_id).execute()
+    resp = _ejecutar_con_reintentos(_consultar)
     return resp.data[0] if resp.data else None
 
 
-def listar_clientes() -> list[dict]:
-    """Devuelve todos los clientes ACTIVOS ordenados por nombre."""
+def listar_eventos_recientes(limit: int = 10) -> list[dict]:
+    """Lista eventos recientes con su estado de procesamiento."""
     db = get_client()
-    resp = (
-        db.table("clientes")
-        .select("*")
-        .eq("activo", True)
-        .order("nombre")
-        .execute()
-    )
-    return resp.data
 
-
-def actualizar_cliente(cliente_id: str, datos: ClienteUpdate) -> dict:
-    """Actualiza los campos provistos de un cliente. Devuelve el registro actualizado."""
-    db = get_client()
-    payload = datos.model_dump(exclude_none=True)
-    if not payload:
-        raise ValueError("No se proporcionaron campos para actualizar.")
-    resp = (
-        db.table("clientes")
-        .update(payload)
-        .eq("id", cliente_id)
-        .execute()
-    )
-    if not resp.data:
-        raise ValueError(f"Cliente con ID {cliente_id} no encontrado.")
-    return resp.data[0]
-
-
-def eliminar_cliente(cliente_id: str) -> dict:
-    """Soft-delete: marca al cliente como activo=false en lugar de borrarlo."""
-    db = get_client()
-    resp = (
-        db.table("clientes")
-        .update({"activo": False})
-        .eq("id", cliente_id)
-        .execute()
-    )
-    if not resp.data:
-        raise ValueError(f"Cliente con ID {cliente_id} no encontrado.")
-    return resp.data[0]
-
-
-# ===========================================================================
-# PROVEEDORES
-# ===========================================================================
-
-def listar_proveedores() -> list[dict]:
-    """Devuelve todos los proveedores activos ordenados por nombre."""
-    db = get_client()
-    resp = (
-        db.table("proveedores")
-        .select("*")
-        .eq("activo", True)
-        .order("nombre")
-        .execute()
-    )
-    return resp.data
-
-
-def buscar_proveedor(nombre: str) -> list[dict]:
-    """Busca proveedores activos por nombre parcial."""
-    db = get_client()
-    resp = (
-        db.table("proveedores")
-        .select("*")
-        .ilike("nombre", f"%{nombre}%")
-        .eq("activo", True)
-        .execute()
-    )
-    return resp.data
-
-
-def crear_proveedor(datos: ProveedorCreate) -> dict:
-    """Inserta un nuevo proveedor y devuelve el registro creado."""
-    db = get_client()
-    payload = {
-        "id": str(uuid.uuid4()),
-        **datos.model_dump(exclude_none=True),
-    }
-    resp = db.table("proveedores").insert(payload).execute()
-    return resp.data[0]
-
-
-# ===========================================================================
-# PRODUCTOS / INVENTARIO (Mapeado a cafe_tostado)
-# ===========================================================================
-
-def map_cafe_tostado_to_producto(ct: dict) -> dict:
-    """Transforma un registro de cafe_tostado en la estructura compatible de Producto."""
-    tipo = ct.get("tipos_tostado", {}).get("nombre", "Medio") if ct.get("tipos_tostado") else "Medio"
-    tamano = ct.get("tamanos_grano", {}).get("nombre", "Mediano") if ct.get("tamanos_grano") else "Mediano"
-    lote_cod = ct.get("lotes_tostado", {}).get("codigo_lote", "S/L") if ct.get("lotes_tostado") else "S/L"
-    categoria = ct.get("categorias_tostado", {}).get("nombre", "") if ct.get("categorias_tostado") else ""
-
-    costo = float(ct.get("costo_kg") or 0.0)
-    # Margen estimado del 30% si no hay precio de venta definido
-    precio_venta = round(costo * 1.3, 2) if costo > 0 else 15.00
-
-    nombre_display = f"Café Tostado {tipo} {tamano}"
-    if categoria:
-        nombre_display += f" [{categoria}]"
-    nombre_display += f" (Lote: {lote_cod})"
-
-    return {
-        "id": ct["id"],
-        "nombre": nombre_display,
-        "descripcion": f"Lote: {lote_cod} | Tipo: {tipo} | Grano: {tamano} | Categoría: {categoria}",
-        "precio_venta": precio_venta,
-        "precio_costo": costo,
-        "stock": float(ct["cantidad_disponible_kg"] or 0.0),
-        "unidad": "kg",
-        "tipo_tostado": tipo,
-        "tamano_grano": tamano,
-        "codigo_lote": lote_cod,
-        "categoria": categoria,
-    }
-
-
-def listar_productos() -> list[dict]:
-    """Lista todos los registros de café tostado mapeados como productos."""
-    db = get_client()
-    resp = (
-        db.table("cafe_tostado")
-        .select(
-            "*, tipos_tostado(nombre), tamanos_grano(nombre), "
-            "lotes_tostado(codigo_lote), categorias_tostado(nombre)"
-        )
-        .execute()
-    )
-    return [map_cafe_tostado_to_producto(ct) for ct in resp.data]
-
-
-def obtener_producto_por_id(producto_id: str) -> Optional[dict]:
-    """Devuelve un café tostado mapeado como producto por su UUID."""
-    db = get_client()
-    resp = (
-        db.table("cafe_tostado")
-        .select(
-            "*, tipos_tostado(nombre), tamanos_grano(nombre), "
-            "lotes_tostado(codigo_lote), categorias_tostado(nombre)"
-        )
-        .eq("id", producto_id)
-        .execute()
-    )
-    return map_cafe_tostado_to_producto(resp.data[0]) if resp.data else None
-
-
-def buscar_productos(nombre: str) -> list[dict]:
-    """Busca productos (café tostado) que coincidan con el nombre/lote/tipo."""
-    todos = listar_productos()
-    nombre_lower = nombre.lower()
-    return [
-        p for p in todos
-        if nombre_lower in p["nombre"].lower() or nombre_lower in p["descripcion"].lower()
-    ]
-
-
-def actualizar_stock(producto_id: str, delta: float) -> dict:
-    """
-    Incrementa o decrementa la cantidad disponible de un café tostado.
-    Lanza ValueError si el stock resultante sería negativo.
-    """
-    db = get_client()
-    resp = db.table("cafe_tostado").select("cantidad_disponible_kg").eq("id", producto_id).execute()
-    if not resp.data:
-        raise ValueError(f"Café tostado con ID {producto_id} no encontrado.")
-
-    stock_actual = float(resp.data[0]["cantidad_disponible_kg"] or 0.0)
-    nuevo_stock = round(stock_actual + delta, 4)
-    if nuevo_stock < 0:
-        raise ValueError(
-            f"Stock insuficiente. Disponible: {stock_actual} kg, solicitado: {abs(delta)} kg."
-        )
-
-    db_resp = (
-        db.table("cafe_tostado")
-        .update({"cantidad_disponible_kg": nuevo_stock})
-        .eq("id", producto_id)
-        .execute()
-    )
-    return db_resp.data[0]
-
-
-# ===========================================================================
-# STOCK MATERIA PRIMA (CAFÉ VERDE)
-# ===========================================================================
-
-def listar_cafe_verde() -> list[dict]:
-    """Lista el stock de café verde disponible."""
-    db = get_client()
-    resp = db.table("cafe_verde").select("*, proveedores(nombre)").execute()
-    return resp.data
-
-
-def actualizar_stock_verde(cafe_verde_id: str, delta: float) -> dict:
-    """Incrementa o decrementa la cantidad disponible de café verde."""
-    db = get_client()
-    resp = db.table("cafe_verde").select("cantidad_disponible_kg, cantidad_kg").eq("id", cafe_verde_id).execute()
-    if not resp.data:
-        raise ValueError(f"Café verde con ID {cafe_verde_id} no encontrado.")
-
-    stock_actual = float(resp.data[0]["cantidad_disponible_kg"] or 0.0)
-    nuevo_stock = round(stock_actual + delta, 4)
-    if nuevo_stock < 0:
-        raise ValueError(
-            f"Stock de café verde insuficiente. Disponible: {stock_actual} kg, solicitado: {abs(delta)} kg."
-        )
-
-    # También actualizar cantidad_kg total si es entrada
-    update_payload: dict = {"cantidad_disponible_kg": nuevo_stock}
-    if delta > 0:
-        cantidad_total = float(resp.data[0]["cantidad_kg"] or 0.0)
-        update_payload["cantidad_kg"] = round(cantidad_total + delta, 4)
-
-    db_resp = (
-        db.table("cafe_verde")
-        .update(update_payload)
-        .eq("id", cafe_verde_id)
-        .execute()
-    )
-    return db_resp.data[0]
-
-
-# ===========================================================================
-# VENTAS
-# ===========================================================================
-
-def crear_venta(datos: VentaCreate) -> dict:
-    """
-    Registra una venta en ventas + ventas_detalle + salidas_cafe_tostado:
-    1. Verifica stock disponible.
-    2. Calcula subtotal, descuento, totales.
-    3. Genera código de venta correlativo.
-    4. Inserta registros, descuenta stock y registra salida para trazabilidad.
-    """
-    db = get_client()
-    fecha_venta = datos.fecha_venta or date.today()
-    subtotal = 0.0
-    detalles_payload = []
-
-    # 1. Validar y preparar detalles
-    for detalle in datos.detalles:
-        ct = (
-            db.table("cafe_tostado")
-            .select("*, tipo_tostado_id, tamano_grano_id")
-            .eq("id", detalle.cafe_tostado_id)
+    def _consultar():
+        return (
+            db.table("eventos_negocio")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(limit)
             .execute()
         )
-        if not ct.data:
-            raise ValueError(f"Café tostado con ID {detalle.cafe_tostado_id} no encontrado.")
-        row = ct.data[0]
 
-        stock_disp = float(row["cantidad_disponible_kg"] or 0.0)
-        if stock_disp < detalle.cantidad_kg:
-            raise ValueError(
-                f"Stock insuficiente para café tostado ID {detalle.cafe_tostado_id}. "
-                f"Disponible: {stock_disp} kg, solicitado: {detalle.cantidad_kg} kg."
-            )
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data or []
 
-        subtotal_linea = round(detalle.cantidad_kg * detalle.precio_kg, 2)
-        subtotal += subtotal_linea
 
-        detalles_payload.append({
-            "id": str(uuid.uuid4()),
-            "cafe_tostado_id": detalle.cafe_tostado_id,
-            "cantidad_kg": detalle.cantidad_kg,
-            "precio_kg": detalle.precio_kg,
-            "subtotal_linea": subtotal_linea,
-            "tipo_tostado_id": detalle.tipo_tostado_id or row.get("tipo_tostado_id"),
-            "tamano_grano_id": detalle.tamano_grano_id or row.get("tamano_grano_id"),
-            "presentacion_id": detalle.presentacion_id,
-            "notas": detalle.notas,
-        })
+def listar_eventos_por_session(session_id: str, limit: int = 50) -> list[dict]:
+    """Lista todos los eventos de una sesión."""
+    db = get_client()
 
-    subtotal = round(subtotal, 2)
-    descuento = round(datos.descuento, 2)
-    impuesto = 0.0  # Configurar desde config_empresa si se requiere
-    total = round(subtotal - descuento + impuesto, 2)
-    monto_pagado = round(datos.monto_pagado, 2)
-    monto_pendiente = round(total - monto_pagado, 2)
+    def _consultar():
+        return (
+            db.table("eventos_negocio")
+            .select("*")
+            .eq("session_id", session_id)
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
 
-    estado = "pagada"
-    if monto_pagado == 0:
-        estado = "pendiente"
-    elif monto_pendiente > 0:
-        estado = "parcial"
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data or []
 
-    # Generar código correlativo de venta
-    codigo_venta = f"VEN-{fecha_venta.strftime('%Y%m')}-{str(uuid.uuid4())[:6].upper()}"
 
-    # 2. Insertar cabecera de venta
-    venta_id = str(uuid.uuid4())
-    venta_data = {
-        "id": venta_id,
-        "codigo_venta": codigo_venta,
-        "cliente_id": datos.cliente_id,
-        "fecha_venta": str(fecha_venta),
-        "subtotal": subtotal,
-        "descuento": descuento,
-        "impuesto": impuesto,
-        "total": total,
-        "estado": estado,
-        "monto_pagado": monto_pagado,
-        "monto_pendiente": monto_pendiente,
-        "metodo_pago": datos.metodo_pago,
-        "notas": datos.notas,
-    }
+def actualizar_evento(evento_id: str, **kwargs) -> dict:
+    """Actualiza campos de un evento."""
+    db = get_client()
+    # Mapear nombres si es necesario
+    if "estado" in kwargs:
+        kwargs["estado_procesamiento"] = kwargs.pop("estado")
 
-    db.table("ventas").insert(venta_data).execute()
+    def _actualizar():
+        return db.table("eventos_negocio").update(kwargs).eq("id", evento_id).execute()
 
-    # 3. Insertar detalles, actualizar stock y registrar salida (trazabilidad)
-    for det in detalles_payload:
-        det["venta_id"] = venta_id
-        db.table("ventas_detalle").insert(det).execute()
+    resp = _ejecutar_con_reintentos(_actualizar)
+    return resp.data[0] if resp.data else {}
 
-        # Descontar stock de cafe_tostado
-        actualizar_stock(det["cafe_tostado_id"], -det["cantidad_kg"])
 
-        # Registrar en salidas_cafe_tostado para trazabilidad del inventario
-        salida_payload = {
-            "id": str(uuid.uuid4()),
-            "cafe_tostado_id": det["cafe_tostado_id"],
-            "cantidad_kg": det["cantidad_kg"],
-            "motivo": "venta",
-            "notas": f"Venta {codigo_venta}",
+# ---------------------------------------------------------------------------
+# Entidades (clientes y proveedores)
+# ---------------------------------------------------------------------------
+
+def listar_entidades(tipo: str, activo: bool = True) -> list[dict]:
+    """Lista entidades por tipo (cliente o proveedor)."""
+    db = get_client()
+
+    def _consultar():
+        query = db.table("entidades").select("*").eq("tipo", tipo)
+        if activo:
+            query = query.eq("activo", True)
+        return query.order("nombre").execute()
+
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data or []
+
+
+def buscar_entidad_por_nombre(tipo: str, nombre: str) -> dict | None:
+    """Busca entidad por nombre (búsqueda parcial con ilike)."""
+    db = get_client()
+    nombre_sanitizado = nombre.replace("%", "\\%").replace("_", "\\_")
+
+    def _consultar():
+        return (
+            db.table("entidades")
+            .select("*")
+            .eq("tipo", tipo)
+            .eq("activo", True)
+            .ilike("nombre", f"%{nombre_sanitizado}%")
+            .execute()
+        )
+
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data[0] if resp.data else None
+
+
+# ---------------------------------------------------------------------------
+# Inventario Snapshot
+# ---------------------------------------------------------------------------
+
+def obtener_inventario(tipo_producto: str | None = None) -> list[dict]:
+    """
+    Consulta el inventario desde inventario_snapshot.
+    Si tipo_producto es None, devuelve todo (verde y tostado).
+    """
+    db = get_client()
+
+    def _consultar():
+        query = db.table("inventario_snapshot").select("*")
+        if tipo_producto:
+            query = query.eq("tipo_producto", tipo_producto)
+        # Supabase order() solo acepta un argumento, encadenar múltiples llamadas
+        return query.order("tipo_producto").order("nombre_producto").execute()
+
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data or []
+
+
+# ---------------------------------------------------------------------------
+# Finanzas Snapshot
+# ---------------------------------------------------------------------------
+
+def obtener_finanzas_mes(mes: int, anio: int) -> dict | None:
+    """Obtiene el resumen financiero de un mes específico."""
+    db = get_client()
+
+    def _consultar():
+        return (
+            db.table("finanzas_snapshot")
+            .select("*")
+            .eq("mes", mes)
+            .eq("anio", anio)
+            .execute()
+        )
+
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data[0] if resp.data else None
+
+
+# ---------------------------------------------------------------------------
+# Consultas de Resumen
+# ---------------------------------------------------------------------------
+
+def obtener_eventos_hoy(tipos: list[str] | None = None) -> list[dict]:
+    """Lista los eventos de HOY (tiempo real) de los tipos indicados.
+    Solo eventos COMPLETADOS (estado_procesamiento='completo')."""
+    db = get_client()
+    inicio_hoy = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).isoformat()
+
+    def _consultar():
+        query = (
+            db.table("eventos_negocio")
+            .select("*")
+            .gte("created_at", inicio_hoy)
+            .eq("estado_procesamiento", "completo")
+        )
+        if tipos:
+            query = query.in_("tipo_evento", tipos)
+        return query.order("created_at", desc=False).execute()
+
+    resp = _ejecutar_con_reintentos(_consultar)
+    return resp.data or []
+
+
+def obtener_resumen_hoy() -> dict:
+    """
+    Obtiene el resumen de eventos de hoy usando la vista vw_resumen_hoy.
+    Retorna un dict con totales por tipo de evento.
+    """
+    db = get_client()
+    try:
+        resp = db.table("vw_resumen_hoy").select("*").execute()
+        # Convertir a dict con totales
+        resumen = {
+            "ventas": 0,
+            "compras": 0,
+            "gastos": 0,
+            "total_ventas_monto": 0,
+            "total_compras_monto": 0,
+            "total_gastos_monto": 0,
+            "eventos_por_tipo": [],
         }
-        db.table("salidas_cafe_tostado").insert(salida_payload).execute()
-
-    logger.info("Venta creada: %s | total: $%.2f | estado: %s", codigo_venta, total, estado)
-    return {**venta_data, "detalles": detalles_payload}
-
-
-def listar_ventas(mes: Optional[int] = None, anio: Optional[int] = None) -> list[dict]:
-    """Lista ventas registradas, con filtro opcional por período."""
-    db = get_client()
-    query = db.table("ventas").select("*, clientes(nombre)").order("fecha_venta", desc=True)
-
-    if mes and anio:
-        inicio = f"{anio}-{mes:02d}-01"
-        fin = f"{anio}-{mes + 1:02d}-01" if mes < 12 else f"{anio + 1}-01-01"
-        query = query.gte("fecha_venta", inicio).lt("fecha_venta", fin)
-
-    return query.execute().data
-
-
-def listar_ventas_cliente(cliente_id: str, solo_pendientes: bool = False) -> list[dict]:
-    """Lista las ventas de un cliente específico, con opción de filtrar solo pendientes."""
-    db = get_client()
-    query = (
-        db.table("ventas")
-        .select("*")
-        .eq("cliente_id", cliente_id)
-        .order("fecha_venta", desc=True)
-    )
-    if solo_pendientes:
-        query = query.in_("estado", ["pendiente", "parcial"])
-    return query.execute().data
-
-
-def actualizar_estado_venta(venta_id: str, nuevo_estado: str, monto_pagado: float) -> dict:
-    """Actualiza el estado y monto pagado de una venta."""
-    db = get_client()
-    # Obtener total actual
-    resp = db.table("ventas").select("total").eq("id", venta_id).execute()
-    if not resp.data:
-        raise ValueError(f"Venta con ID {venta_id} no encontrada.")
-    total = float(resp.data[0]["total"])
-    monto_pendiente = round(total - monto_pagado, 2)
-
-    update_resp = (
-        db.table("ventas")
-        .update({
-            "estado": nuevo_estado,
-            "monto_pagado": monto_pagado,
-            "monto_pendiente": monto_pendiente,
-        })
-        .eq("id", venta_id)
-        .execute()
-    )
-    return update_resp.data[0]
-
-
-# ===========================================================================
-# COMPRAS (COMPRA DE MATERIA PRIMA / CAFÉ VERDE)
-# ===========================================================================
-
-def crear_compra(datos: CompraCreate) -> dict:
-    """
-    Registra una compra en compras + compras_detalle + entradas_cafe_verde
-    e incrementa stock de café verde con trazabilidad completa.
-    """
-    db = get_client()
-    fecha_compra = datos.fecha_compra or date.today()
-    total = 0.0
-    detalles_payload = []
-
-    # 1. Preparar detalles
-    for detalle in datos.detalles:
-        subtotal_linea = round(detalle.cantidad_kg * detalle.precio_kg, 2)
-        total += subtotal_linea
-        detalles_payload.append({
-            "id": str(uuid.uuid4()),
-            "cafe_verde_id": detalle.cafe_verde_id,
-            "cantidad_kg": detalle.cantidad_kg,
-            "precio_kg": detalle.precio_kg,
-            "subtotal_linea": subtotal_linea,
-            "notas": detalle.notas,
-        })
-
-    total = round(total, 2)
-    monto_pagado = round(datos.monto_pagado, 2)
-    monto_pendiente = round(total - monto_pagado, 2)
-
-    estado = "pagada"
-    if monto_pagado == 0:
-        estado = "pendiente"
-    elif monto_pendiente > 0:
-        estado = "parcial"
-
-    codigo_compra = f"COM-{fecha_compra.strftime('%Y%m')}-{str(uuid.uuid4())[:6].upper()}"
-
-    # 2. Registrar cabecera
-    compra_id = str(uuid.uuid4())
-    compra_data = {
-        "id": compra_id,
-        "codigo_compra": codigo_compra,
-        "proveedor_id": datos.proveedor_id,
-        "fecha_compra": str(fecha_compra),
-        "total": total,
-        "estado": estado,
-        "monto_pagado": monto_pagado,
-        "monto_pendiente": monto_pendiente,
-        "metodo_pago": datos.metodo_pago,
-        "notas": datos.notas,
-    }
-
-    db.table("compras").insert(compra_data).execute()
-
-    # 3. Registrar detalles, sumar stock y registrar entrada (trazabilidad)
-    for det in detalles_payload:
-        det["compra_id"] = compra_id
-        db.table("compras_detalle").insert(det).execute()
-
-        # Actualizar stock disponible del café verde
-        actualizar_stock_verde(det["cafe_verde_id"], det["cantidad_kg"])
-
-        # Registrar en entradas_cafe_verde para trazabilidad
-        entrada_payload = {
-            "id": str(uuid.uuid4()),
-            "cafe_verde_id": det["cafe_verde_id"],
-            "cantidad_kg": det["cantidad_kg"],
-            "precio_kg": det["precio_kg"],
-            "costo_total": det["subtotal_linea"],
-            "proveedor_id": datos.proveedor_id,
-            "factura_compra": codigo_compra,
-            "notas": f"Compra {codigo_compra}",
+        for row in resp.data or []:
+            resumen["eventos_por_tipo"].append({
+                "tipo": row.get("tipo_evento"),
+                "cantidad": row.get("cantidad_eventos", 0),
+                "monto": row.get("total_monto", 0),
+            })
+            if row.get("tipo_evento") == "venta":
+                resumen["ventas"] = row.get("cantidad_eventos", 0)
+                resumen["total_ventas_monto"] = row.get("total_monto", 0)
+            elif row.get("tipo_evento") == "compra":
+                resumen["compras"] = row.get("cantidad_eventos", 0)
+                resumen["total_compras_monto"] = row.get("total_monto", 0)
+            elif row.get("tipo_evento") == "gasto":
+                resumen["gastos"] = row.get("cantidad_eventos", 0)
+                resumen["total_gastos_monto"] = row.get("total_monto", 0)
+        return resumen
+    except Exception as exc:
+        logger.warning("Error obteniendo resumen de hoy: %s", exc)
+        return {
+            "ventas": 0,
+            "compras": 0,
+            "gastos": 0,
+            "total_ventas_monto": 0,
+            "total_compras_monto": 0,
+            "total_gastos_monto": 0,
+            "eventos_por_tipo": [],
         }
-        db.table("entradas_cafe_verde").insert(entrada_payload).execute()
-
-    logger.info("Compra creada: %s | total: $%.2f", codigo_compra, total)
-    return {**compra_data, "detalles": detalles_payload}
-
-
-def listar_compras(mes: Optional[int] = None, anio: Optional[int] = None) -> list[dict]:
-    """Lista compras registradas con filtro opcional por período."""
-    db = get_client()
-    query = db.table("compras").select("*, proveedores(nombre)").order("fecha_compra", desc=True)
-
-    if mes and anio:
-        inicio = f"{anio}-{mes:02d}-01"
-        fin = f"{anio}-{mes + 1:02d}-01" if mes < 12 else f"{anio + 1}-01-01"
-        query = query.gte("fecha_compra", inicio).lt("fecha_compra", fin)
-
-    return query.execute().data
-
-
-# ===========================================================================
-# GASTOS
-# ===========================================================================
-
-def crear_gasto(datos: GastoCreate) -> dict:
-    """Registra un gasto en la base de datos."""
-    db = get_client()
-    payload = {
-        "id": str(uuid.uuid4()),
-        "categoria_id": datos.categoria_id,
-        "descripcion": datos.descripcion,
-        "monto": round(datos.monto, 2),
-        "fecha_gasto": str(datos.fecha_gasto or date.today()),
-        "es_recurrente": datos.es_recurrente,
-        "frecuencia": datos.frecuencia,
-        "comprobante": datos.comprobante,
-        "notas": datos.notas,
-    }
-    resp = db.table("gastos").insert(payload).execute()
-    return resp.data[0]
-
-
-def listar_gastos(mes: Optional[int] = None, anio: Optional[int] = None) -> list[dict]:
-    """Lista gastos registrados con join a categorias_gasto."""
-    db = get_client()
-    query = db.table("gastos").select("*, categorias_gasto(nombre)").order("fecha_gasto", desc=True)
-
-    if mes and anio:
-        inicio = f"{anio}-{mes:02d}-01"
-        fin = f"{anio}-{mes + 1:02d}-01" if mes < 12 else f"{anio + 1}-01-01"
-        query = query.gte("fecha_gasto", inicio).lt("fecha_gasto", fin)
-
-    return query.execute().data
-
-
-# ===========================================================================
-# PAGOS (cobros de clientes / pagos a proveedores)
-# ===========================================================================
-
-def registrar_pago(datos: PagoCreate) -> dict:
-    """
-    Registra un pago en la tabla `pagos`.
-    Si es cobro de venta (tipo='entrada', venta_id provisto):
-      - Actualiza monto_pagado y estado de la venta.
-    Si es pago de compra (tipo='salida', compra_id provisto):
-      - Actualiza monto_pagado y estado de la compra.
-    """
-    db = get_client()
-    pago_id = str(uuid.uuid4())
-    payload = {
-        "id": pago_id,
-        "tipo": datos.tipo,
-        "venta_id": datos.venta_id,
-        "compra_id": datos.compra_id,
-        "gasto_id": datos.gasto_id,
-        "monto": round(datos.monto, 2),
-        "fecha_pago": datetime.utcnow().isoformat(),
-        "metodo_pago": datos.metodo_pago,
-        "notas": datos.notas,
-    }
-    db.table("pagos").insert(payload).execute()
-
-    # Actualizar la venta si corresponde
-    if datos.venta_id and datos.tipo == "entrada":
-        venta_resp = db.table("ventas").select("total, monto_pagado").eq("id", datos.venta_id).execute()
-        if venta_resp.data:
-            venta = venta_resp.data[0]
-            nuevo_pagado = round(float(venta["monto_pagado"] or 0) + datos.monto, 2)
-            total_venta = float(venta["total"])
-            nuevo_pendiente = round(total_venta - nuevo_pagado, 2)
-            nuevo_estado = "pagada" if nuevo_pendiente <= 0 else "parcial"
-            db.table("ventas").update({
-                "monto_pagado": nuevo_pagado,
-                "monto_pendiente": max(0.0, nuevo_pendiente),
-                "estado": nuevo_estado,
-            }).eq("id", datos.venta_id).execute()
-            logger.info("Venta %s actualizada: pagado=$%.2f estado=%s", datos.venta_id[:8], nuevo_pagado, nuevo_estado)
-
-    # Actualizar la compra si corresponde
-    if datos.compra_id and datos.tipo == "salida":
-        compra_resp = db.table("compras").select("total, monto_pagado").eq("id", datos.compra_id).execute()
-        if compra_resp.data:
-            compra = compra_resp.data[0]
-            nuevo_pagado = round(float(compra["monto_pagado"] or 0) + datos.monto, 2)
-            total_compra = float(compra["total"])
-            nuevo_pendiente = round(total_compra - nuevo_pagado, 2)
-            nuevo_estado = "pagada" if nuevo_pendiente <= 0 else "parcial"
-            db.table("compras").update({
-                "monto_pagado": nuevo_pagado,
-                "monto_pendiente": max(0.0, nuevo_pendiente),
-                "estado": nuevo_estado,
-            }).eq("id", datos.compra_id).execute()
-
-    return payload
-
-
-def calcular_deuda_cliente(cliente_id: str) -> dict:
-    """
-    Calcula la deuda total de un cliente y el detalle de ventas pendientes.
-    Retorna dict con total_deuda y lista de ventas pendientes.
-    """
-    ventas_pendientes = listar_ventas_cliente(cliente_id, solo_pendientes=True)
-    total_deuda = round(sum(float(v["monto_pendiente"] or 0) for v in ventas_pendientes), 2)
-    return {
-        "total_deuda": total_deuda,
-        "ventas_pendientes": ventas_pendientes,
-        "num_ventas": len(ventas_pendientes),
-    }
-
-
-# ===========================================================================
-# PERIODOS CONTABLES (CIERRE DE MES)
-# ===========================================================================
-
-def existe_cierre(mes: int, anio: int) -> bool:
-    """Verifica si el mes ya fue cerrado en periodos_contables."""
-    db = get_client()
-    resp = (
-        db.table("periodos_contables")
-        .select("id")
-        .eq("mes", mes)
-        .eq("anio", anio)
-        .eq("estado", "cerrado")
-        .execute()
-    )
-    return len(resp.data) > 0
-
-
-def crear_cierre_mes(datos: CierreMesCreate) -> dict:
-    """Calcula las sumatorias del mes y las registra como cierre contable."""
-    if existe_cierre(datos.mes, datos.anio):
-        raise ValueError(f"El período contable {datos.mes:02d}/{datos.anio} ya está cerrado.")
-
-    ventas = listar_ventas(datos.mes, datos.anio)
-    compras = listar_compras(datos.mes, datos.anio)
-    gastos = listar_gastos(datos.mes, datos.anio)
-
-    total_ventas = round(sum(float(v["total"] or 0.0) for v in ventas), 2)
-    total_compras = round(sum(float(c["total"] or 0.0) for c in compras), 2)
-    total_gastos = round(sum(float(g["monto"] or 0.0) for g in gastos), 2)
-    ganancia_neta = round(total_ventas - (total_compras + total_gastos), 2)
-
-    db = get_client()
-
-    # Revisamos si existe el periodo contable para actualizarlo, sino insertamos
-    exist_period = (
-        db.table("periodos_contables")
-        .select("id")
-        .eq("mes", datos.mes)
-        .eq("anio", datos.anio)
-        .execute()
-    )
-
-    payload = {
-        "mes": datos.mes,
-        "anio": datos.anio,
-        "estado": "cerrado",
-        "total_ventas": total_ventas,
-        "total_compras": total_compras,
-        "total_gastos": total_gastos,
-        "ganancia_neta": ganancia_neta,
-        "fecha_cierre": datetime.utcnow().isoformat(),
-    }
-
-    if exist_period.data:
-        period_id = exist_period.data[0]["id"]
-        resp = db.table("periodos_contables").update(payload).eq("id", period_id).execute()
-    else:
-        payload["id"] = str(uuid.uuid4())
-        resp = db.table("periodos_contables").insert(payload).execute()
-
-    logger.info("Período %02d/%d cerrado. Ganancia neta: $%.2f", datos.mes, datos.anio, ganancia_neta)
-    return resp.data[0]
-
-
-def obtener_reporte(mes: int, anio: int) -> dict:
-    """Devuelve un reporte consolidado de ingresos, egresos y utilidad del mes."""
-    ventas = listar_ventas(mes, anio)
-    compras = listar_compras(mes, anio)
-    gastos = listar_gastos(mes, anio)
-
-    ingresos = round(sum(float(v["total"] or 0.0) for v in ventas), 2)
-    total_compras = round(sum(float(c["total"] or 0.0) for c in compras), 2)
-    total_gastos = round(sum(float(g["monto"] or 0.0) for g in gastos), 2)
-    egresos = round(total_compras + total_gastos, 2)
-    utilidad = round(ingresos - egresos, 2)
-
-    return {
-        "mes": mes,
-        "anio": anio,
-        "ingresos": ingresos,
-        "total_compras": total_compras,
-        "total_gastos": total_gastos,
-        "egresos": egresos,
-        "utilidad": utilidad,
-        "num_ventas": len(ventas),
-        "num_compras": len(compras),
-        "num_gastos": len(gastos),
-    }
