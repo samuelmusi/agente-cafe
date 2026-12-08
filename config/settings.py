@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import List
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,8 +16,18 @@ class Settings(BaseSettings):
 
     # ── Supabase ─────────────────────────────────────────
     supabase_url: str = Field(..., min_length=10)
-    supabase_key: str = Field(..., min_length=10)
-    supabase_service_key: str = Field(default="")
+    # Acepta el nombre estándar y los alias habituales del dashboard de Supabase.
+    supabase_key: str = Field(
+        ...,
+        min_length=10,
+        validation_alias=AliasChoices("SUPABASE_KEY", "SUPABASE_ANON_KEY"),
+    )
+    supabase_service_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SUPABASE_SERVICE_KEY", "SUPABASE_SERVICE_ROLE_KEY"
+        ),
+    )
 
     # ── Groq ─────────────────────────────────────────────────
     groq_api_key: str = Field(default="")
