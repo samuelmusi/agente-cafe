@@ -3,25 +3,21 @@ fastapi==0.139.0
 uvicorn[standard]==0.34.3
 
 # ── Database ─────────────────────────────────────────────────────────────────
+# supabase 2.31.0 arrastra realtime 2.31.0, que exige pydantic>=2.11.7.
 supabase==2.31.0
 
 # ── Configuración y validación ────────────────────────────────────────────────
-# NOTA: pydantic 2.10.6 es compatible con FastAPI 0.139.0 (<3.x)
 python-dotenv==1.1.0
-pydantic==2.10.6
-pydantic-settings==2.9.1
+pydantic==2.13.4
+pydantic-settings==2.14.2
 
 # ── HTTP / Static files ───────────────────────────────────────────────────────
 httpx==0.28.1
 python-multipart==0.0.20
 aiofiles==24.1.0
 
-# ── Groq API (fallback — Llama 3.3 vía Groq) ────────────────────────
+# ── Groq API (fallback — Llama 3.3 vía Groq) ────────────────────────────────
 groq==1.5.0
 
 # ── NVIDIA Nemotron 3 Ultra (OpenAI-compatible) ───────────────────────────────
-openai==1.54.0
-
-# ── Testing ────────────────────────────────────────────────────────────────────
-pytest==8.0.0
-pytest-asyncio==0.23.0
+openai==2.48.0

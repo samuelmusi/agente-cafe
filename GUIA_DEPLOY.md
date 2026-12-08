@@ -118,7 +118,7 @@ En Railway → Settings → Variables:
 
 ```
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_KEY=your-anon-key
 SUPABASE_SERVICE_KEY=your-service-key
 NVIDIA_API_KEY=your-nvidia-key
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
@@ -156,7 +156,7 @@ En Render → Environment:
 
 ```
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_KEY=your-anon-key
 SUPABASE_SERVICE_KEY=your-service-key
 NVIDIA_API_KEY=your-nvidia-key
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
